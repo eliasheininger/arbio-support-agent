@@ -1,0 +1,97 @@
+/**
+ * The domain model for conversations.
+ *
+ * Deliberately not the WhatsApp wire format — see whatsapp/types.ts for that.
+ * The agent, the dashboard, and the store all speak these types, so a change
+ * of provider does not ripple outwards.
+ */
+
+export type MessageDirection = "inbound" | "outbound";
+
+/** Who or what produced an outbound message. Inbound messages are always the tenant. */
+export type MessageAuthor = "tenant" | "agent" | "operator" | "system";
+
+/**
+ * Delivery state, mirroring Meta's status webhooks.
+ *
+ *   pending   accepted by us, not yet handed to the provider
+ *   sent      the provider accepted it
+ *   delivered it reached the tenant's device
+ *   read      the tenant opened it
+ *   failed    the provider rejected it, or delivery gave up
+ */
+export type DeliveryStatus = "pending" | "sent" | "delivered" | "read" | "failed";
+
+export type MessageKind = "text" | "media" | "location" | "unsupported";
+
+export interface MessageMedia {
+  /** Provider media id; the binary is fetched separately. */
+  providerId: string;
+  mimeType?: string;
+  caption?: string;
+  filename?: string;
+}
+
+export interface Message {
+  /** Our id. Stable across retries, unlike the provider's. */
+  id: string;
+  conversationId: string;
+  direction: MessageDirection;
+  author: MessageAuthor;
+  kind: MessageKind;
+  /** Provider message id ("wamid.…"). Absent until the provider accepts an outbound message. */
+  providerMessageId?: string;
+  text?: string;
+  media?: MessageMedia;
+  location?: { latitude: number; longitude: number; name?: string; address?: string };
+  status: DeliveryStatus;
+  /** ISO 8601. For inbound, the provider's timestamp; for outbound, when we created it. */
+  createdAt: string;
+  /** Why a send failed, surfaced to the operator rather than swallowed. */
+  error?: string;
+  /**
+   * The original provider payload for this message.
+   *
+   * "The transcript is complete" (AGENTS.md): an operator should never have to
+   * guess why the agent acted, and that includes what actually arrived on the
+   * wire. Unsupported message types are only legible through this.
+   */
+  raw?: unknown;
+}
+
+export interface Conversation {
+  /** The tenant's wa_id — their phone number without a leading plus. */
+  id: string;
+  waId: string;
+  profileName?: string;
+  messages: Message[];
+  createdAt: string;
+  lastMessageAt: string;
+  /** When the tenant last wrote. Drives the 24-hour service window. */
+  lastInboundAt?: string;
+}
+
+/** Meta's customer service window: 24 hours from the tenant's last message. */
+export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface ServiceWindow {
+  open: boolean;
+  /** ISO 8601, absent when the tenant has never written. */
+  expiresAt?: string;
+}
+
+/**
+ * Whether free-form replies are currently allowed.
+ *
+ * Outside the window Meta only accepts pre-approved template messages, so this
+ * is a real constraint on what the agent and operators can send — not advisory.
+ * Each inbound message resets the 24 hours.
+ */
+export function serviceWindow(
+  conversation: Pick<Conversation, "lastInboundAt">,
+  now: number = Date.now(),
+): ServiceWindow {
+  if (!conversation.lastInboundAt) return { open: false };
+  const expiresAt = new Date(conversation.lastInboundAt).getTime() + SERVICE_WINDOW_MS;
+  return { open: now < expiresAt, expiresAt: new Date(expiresAt).toISOString() };
+}
