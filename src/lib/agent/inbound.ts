@@ -20,7 +20,8 @@ import { getConversation } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { sendText } from "@/lib/whatsapp";
 
-import { generateReply, geminiConfigured } from "./gemini";
+import { geminiConfigured } from "./gemini";
+import { runAgentTurn } from "./run";
 
 /** Set `AGENT_AUTOREPLY=off` to watch inbound messages arrive without a reply. */
 function autoreplyEnabled(): boolean {
@@ -34,9 +35,14 @@ function autoreplyEnabled(): boolean {
  * and without this check each would get its own reply. Only the turn for the
  * newest message answers, and it sees all of them.
  */
-async function supersededBy(message: Message, conversationId: string): Promise<boolean> {
+async function supersededBy(
+  message: Message,
+  conversationId: string,
+): Promise<boolean> {
   const current = await getConversation(conversationId);
-  const lastInbound = current?.messages.findLast((m) => m.direction === "inbound");
+  const lastInbound = current?.messages.findLast(
+    (m) => m.direction === "inbound",
+  );
   return lastInbound !== undefined && lastInbound.id !== message.id;
 }
 
@@ -52,12 +58,43 @@ export async function handleInboundMessage(
       // Reloaded so the model sees everything persisted up to now, not only
       // what the webhook had when it scheduled this turn.
       const latest = (await getConversation(conversation.id)) ?? conversation;
-      const result = await generateReply(latest);
-      reply = result.text;
+      const turn = await runAgentTurn(latest);
+
+      // Every tool call is logged. AGENTS.md asks for them in the transcript;
+      // the store has nowhere to put them yet, so this is the record until it
+      // does, and it is the only way to see why the agent answered as it did.
+      for (const call of turn.toolCalls) {
+        console.info(
+          `[agent] ${conversation.waId} ${call.gate === "approval" ? "proposed" : "called"} ${call.name}`,
+          call.args,
+        );
+      }
+
+      if (turn.kind === "approval") {
+        // The agent wants to do something a human has to allow. The proposal
+        // belongs in the store so the dashboard can show it — that does not
+        // exist yet, so for now it is logged and the tenant is told the team
+        // is looking, which promises nothing.
+        console.warn(
+          `[agent] ${conversation.waId} needs approval: ${turn.proposal.action}`,
+          turn.proposal,
+        );
+        reply =
+          turn.text ??
+          "Thanks — I am checking this with the team and will come back to you.";
+      } else {
+        reply = turn.text;
+        if (turn.escalated) {
+          console.warn(`[agent] ${conversation.waId} escalated to a human`);
+        }
+      }
     } catch (error) {
       // A tenant must not be left with silence because the model failed, so
       // they get the acknowledgement instead and the error goes to the log.
-      console.error(`[agent] Gemini reply for ${conversation.waId} failed:`, error);
+      console.error(
+        `[agent] Gemini reply for ${conversation.waId} failed:`,
+        error,
+      );
       reply = acknowledgement(message, conversation);
     }
   } else {
@@ -91,7 +128,8 @@ export async function handleInboundMessage(
 function acknowledgement(message: Message, conversation: Conversation): string {
   const name = conversation.profileName?.split(" ")[0];
   const greeting = name ? `Thanks ${name}` : "Thanks";
-  const received = message.kind === "media" ? "we have your photo" : "we have your message";
+  const received =
+    message.kind === "media" ? "we have your photo" : "we have your message";
   return (
     `${greeting} — ${received} and someone from the Arbio team will be with you shortly. ` +
     `(Automated acknowledgement; the support agent is not available right now.)`
