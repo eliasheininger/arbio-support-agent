@@ -10,6 +10,7 @@
 import { GoogleGenAI, ThinkingLevel, type Content } from "@google/genai";
 
 import type { Conversation, Message } from "@/lib/conversations/types";
+import { isReaction } from "@/lib/whatsapp/normalize";
 
 import { SYSTEM_PROMPT } from "./prompt";
 
@@ -78,6 +79,7 @@ export function toContents(conversation: Conversation): Content[] {
 
   for (const message of conversation.messages.slice(-HISTORY_LIMIT)) {
     if (message.direction === "outbound" && message.status === "failed") continue;
+    if (isReaction(message)) continue;
     const text = messageText(message);
     if (!text) continue;
 

@@ -90,7 +90,10 @@ export async function POST(request: NextRequest): Promise<Response> {
     return Response.json({ ignored: true });
   }
 
-  const { inbound, statuses } = normalizePayload(parsed);
+  const { inbound, statuses, foreignNumbers } = normalizePayload(parsed, config.phoneNumberId);
+  for (const id of foreignNumbers) {
+    console.warn(`[whatsapp:webhook] ignored a change for phone number id ${id}, which is not ours`);
+  }
 
   // 4. Persist. Duplicates are expected, not exceptional.
   const fresh: Array<{ message: Message; conversation: Conversation }> = [];

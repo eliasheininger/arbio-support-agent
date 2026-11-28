@@ -27,6 +27,14 @@ function isRetryable(httpStatus: number, code?: number): boolean {
   return code === 130429 || code === 131056 || code === 133016;
 }
 
+/**
+ * Tenants who hide their number behind a username are known only by a
+ * business-scoped user id ("DE.1349…"). Meta takes those in `recipient`.
+ */
+function address(waId: string): Pick<SendTextRequest, "to" | "recipient"> {
+  return /^[A-Z]{2}\./.test(waId) ? { recipient: waId } : { to: waId };
+}
+
 export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport {
   const endpoint = `${GRAPH_HOST}/${config.graphApiVersion}/${config.phoneNumberId}/messages`;
 
@@ -45,7 +53,7 @@ export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport 
       const payload: SendTextRequest = {
         messaging_product: "whatsapp",
         recipient_type: "individual",
-        to,
+        ...address(to),
         type: "text",
         // Link previews are off: tenant messages are untrusted, and a preview
         // would have Meta fetch whatever URL ends up echoed into a reply.
