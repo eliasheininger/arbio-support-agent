@@ -66,6 +66,14 @@ writes one row per WhatsApp message (inbound and outbound), grouped by
 `conversation_id`, with the classification columns left null until extraction
 fills them in. `category is not null` selects the actual complaints.
 
+Photos tenants send go into the private Storage bucket `chat-images` (20 MiB
+per file; JPEG, PNG, WebP, HEIC). There are no policies on it, so uploads and
+downloads need the secret key, and the app sends it from the server only
+(`SUPABASE_URL` and `SUPABASE_SECRET_KEY`). An object is named
+`<conversation_id>/<message id>.<ext>`, and the message's row records it in
+`media -> 'stored'`. To look at one, open the bucket in the dashboard, or create
+a signed URL.
+
 Server code that talks Postgres directly uses `DATABASE_URL` (format in
 [`.env.example`](../.env.example)). It connects as `arbio_app`, a login role
 that bypasses RLS like the service role and can read and write the tables in

@@ -32,6 +32,11 @@ export interface Transcription {
   error?: string;
 }
 
+/** Our own copy of a file a tenant sent, or why there is none. */
+export type StoredFile =
+  | { state: "saved"; bucket: string; path: string }
+  | { state: "failed"; error: string };
+
 export interface MessageMedia {
   /** Provider media id; the binary is fetched separately. */
   providerId: string;
@@ -40,6 +45,8 @@ export interface MessageMedia {
   filename?: string;
   /** Set for audio only. */
   transcription?: Transcription;
+  /** Set for photos only, once saving one has ended. See storage/chat-images.ts. */
+  stored?: StoredFile;
 }
 
 export interface Message {

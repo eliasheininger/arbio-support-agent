@@ -134,7 +134,10 @@ export interface WebhookError {
 /* Outbound: send requests and responses                                      */
 /* -------------------------------------------------------------------------- */
 
-/** Largest file we download. */
+/**
+ * Largest file we download, and what the chat-images bucket accepts. WhatsApp
+ * caps photos at 5 MB; the rest is room for an original sent as a file.
+ */
 export const MEDIA_MAX_BYTES = 20 * 1024 * 1024;
 
 /**

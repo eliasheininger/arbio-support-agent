@@ -10,6 +10,9 @@
  * not end up in a real tenant's transcript, nor have the agent answer them.
  */
 
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
 import type { NextRequest } from "next/server";
 
 import { getConversationByWaId } from "@/lib/conversations/store";
@@ -39,6 +42,12 @@ interface InboundBody {
   mimeType?: unknown;
   /** Reuse a message id to prove duplicates are ignored. */
   messageId?: unknown;
+}
+
+/** The simulator's photo, so saving one runs on real bytes. */
+async function putSamplePhoto(): Promise<string> {
+  const file = await readFile(path.join(process.cwd(), "public/mock/bathroom.png"));
+  return putSimulatedMedia(new Uint8Array(file).buffer);
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -105,6 +114,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       ? inboundImagePayload(config, {
           waId,
           profileName,
+          mediaId: await putSamplePhoto(),
           caption: typeof input.caption === "string" ? input.caption : undefined,
         })
       : inboundTextPayload(config, {

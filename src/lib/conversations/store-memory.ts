@@ -183,6 +183,12 @@ export const memoryStore: ConversationStore = {
     if (text !== undefined) message.text = text;
   },
 
+  async setStoredFile(messageId, stored) {
+    const message = findMessage(messageId);
+    if (!message?.media) return;
+    message.media = { ...message.media, stored };
+  },
+
   async reset() {
     const scope = globalThis as GlobalWithStore;
     delete scope[GLOBAL_KEY];
