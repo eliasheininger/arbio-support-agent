@@ -1,0 +1,62 @@
+# Supabase
+
+Everything needed to recreate the database from scratch lives in this folder.
+The migrations are the source of truth: a fresh project with these files
+applied in order has exactly the schema of production.
+
+| Path | What it is |
+| --- | --- |
+| `config.toml` | Supabase CLI config (local stack, Postgres 17 like the remote project) |
+| `migrations/` | Schema changes, applied in file-name order. Never edit one that is already applied |
+| `seed.sql` | Local test data, run after the migrations by `db:reset`. Never pushed to the remote project |
+
+Generated TypeScript types are in [`src/lib/db/database.types.ts`](../src/lib/db/database.types.ts).
+
+## Remote project
+
+| | |
+| --- | --- |
+| Name | `arbio-complaints` |
+| Project ref | `xolysyiouxnrsxmhcose` |
+| Region | `eu-central-1` (Frankfurt) |
+| API URL | `https://xolysyiouxnrsxmhcose.supabase.co` |
+
+## Commands
+
+The CLI is a pinned dev dependency (`supabase` in `package.json`), so everyone
+runs the same version. Local commands need Docker.
+
+| Command | What it does |
+| --- | --- |
+| `npm run db:start` | Start the local Supabase stack |
+| `npm run db:reset` | Drop the local database, apply all migrations, run `seed.sql` |
+| `npm run db:new <name>` | Create an empty migration file with a timestamp |
+| `npm run db:types` | Regenerate `src/lib/db/database.types.ts` from the local database |
+| `npm run db:push` | Apply pending migrations to the linked remote project |
+| `npm run db:stop` | Stop the local stack |
+
+## Changing the schema
+
+1. `npm run db:new add_something` and write the SQL in the new file.
+2. `npm run db:reset` to check it applies on a clean database.
+3. `npm run db:types` and commit the migration together with the types.
+4. After review, apply it to the remote project:
+
+   ```bash
+   npx supabase login                                   # once per machine
+   npx supabase link --project-ref xolysyiouxnrsxmhcose # once per clone, asks for the DB password
+   npm run db:push
+   ```
+
+Schema changes made in the dashboard or through the Supabase MCP must end up
+as a file here too. Use `npx supabase db diff -f <name>` to capture dashboard
+changes. A migration applied through the MCP gets its own version number: name
+the file with exactly that version (`npx supabase migration list` shows it),
+or `db:push` will try to apply it again.
+
+## Security
+
+Row-level security is enabled on every table in `public`. A table without
+policies is only reachable with the secret (service-role) key, which stays on
+the server. Add a policy in a migration before any client reads a table with
+the publishable key.
