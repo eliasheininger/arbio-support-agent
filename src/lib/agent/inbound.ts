@@ -20,7 +20,15 @@ import { getConversation } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { sendText } from "@/lib/whatsapp";
 
-import { generateReply, geminiConfigured } from "./gemini";
+import { record } from "./activity";
+import { geminiConfigured } from "./gemini";
+import { runAgentTurn } from "./run";
+import {
+  createApproval,
+  flagForAttention,
+  getAgentState,
+  markProgress,
+} from "./state";
 
 /** Set `AGENT_AUTOREPLY=off` to watch inbound messages arrive without a reply. */
 function autoreplyEnabled(): boolean {
@@ -34,9 +42,14 @@ function autoreplyEnabled(): boolean {
  * and without this check each would get its own reply. Only the turn for the
  * newest message answers, and it sees all of them.
  */
-async function supersededBy(message: Message, conversationId: string): Promise<boolean> {
+async function supersededBy(
+  message: Message,
+  conversationId: string,
+): Promise<boolean> {
   const current = await getConversation(conversationId);
-  const lastInbound = current?.messages.findLast((m) => m.direction === "inbound");
+  const lastInbound = current?.messages.findLast(
+    (m) => m.direction === "inbound",
+  );
   return lastInbound !== undefined && lastInbound.id !== message.id;
 }
 
@@ -52,12 +65,56 @@ export async function handleInboundMessage(
       // Reloaded so the model sees everything persisted up to now, not only
       // what the webhook had when it scheduled this turn.
       const latest = (await getConversation(conversation.id)) ?? conversation;
-      const result = await generateReply(latest);
-      reply = result.text;
+      const turn = await runAgentTurn(latest);
+
+      // Every tool call is logged. AGENTS.md asks for them in the transcript;
+      // the store has nowhere to put them yet, so this is the record until it
+      // does, and it is the only way to see why the agent answered as it did.
+      for (const call of turn.toolCalls) {
+        console.info(
+          `[agent] ${conversation.waId} ${call.gate === "approval" ? "proposed" : "called"} ${call.name}`,
+          call.args,
+        );
+      }
+
+      if (turn.kind === "approval") {
+        // The agent wants to do something only a human may allow. The proposal
+        // is stored, which is what puts the card in front of an operator and
+        // marks the conversation as needing attention.
+        createApproval({
+          conversationId: conversation.id,
+          ...turn.proposal,
+        });
+        reply =
+          turn.text ??
+          "Thanks — I am checking this with the team and will come back to you.";
+      } else {
+        reply = turn.text;
+        if (turn.escalated) {
+          // Handing over is only real if somebody is told. Without this the
+          // agent says a colleague will take it and nobody ever sees it.
+          flagForAttention(conversation.id, "Agent handed over to a human");
+        }
+      }
     } catch (error) {
       // A tenant must not be left with silence because the model failed, so
-      // they get the acknowledgement instead and the error goes to the log.
-      console.error(`[agent] Gemini reply for ${conversation.waId} failed:`, error);
+      // they get the acknowledgement instead. The reason goes to the activity
+      // log as well as the server console: a turn that ran no tools and sent a
+      // canned reply is otherwise indistinguishable from one that was never
+      // attempted, which is exactly how a broken tool schema stayed hidden
+      // once already.
+      console.error(
+        `[agent] Gemini reply for ${conversation.waId} failed:`,
+        error,
+      );
+      record({
+        type: "turn",
+        turnId: `failed-${Date.now()}`,
+        conversationId: conversation.id,
+        waId: conversation.waId,
+        name: "turn failed",
+        summary: String(error).slice(0, 400),
+      });
       reply = acknowledgement(message, conversation);
     }
   } else {
@@ -79,6 +136,14 @@ export async function handleInboundMessage(
     console.error(
       `[agent] reply to ${conversation.waId} failed (${outcome.code}): ${outcome.error}`,
     );
+    return;
+  }
+
+  markProgress(conversation.id, "tenant_contacted");
+  // Writing to the guest after the repair was confirmed is the follow-up the
+  // brief insists on: a case is not done until the guest has been told.
+  if (getAgentState(conversation.id).progress.repair_confirmed) {
+    markProgress(conversation.id, "followed_up");
   }
 }
 
@@ -91,7 +156,8 @@ export async function handleInboundMessage(
 function acknowledgement(message: Message, conversation: Conversation): string {
   const name = conversation.profileName?.split(" ")[0];
   const greeting = name ? `Thanks ${name}` : "Thanks";
-  const received = message.kind === "media" ? "we have your photo" : "we have your message";
+  const received =
+    message.kind === "media" ? "we have your photo" : "we have your message";
   return (
     `${greeting} — ${received} and someone from the Arbio team will be with you shortly. ` +
     `(Automated acknowledgement; the support agent is not available right now.)`

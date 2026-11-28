@@ -1,8 +1,24 @@
+import { CircleAlert, CircleCheck, CircleDot } from "lucide-react";
 import { cn } from "cn";
 
 import { ScrollArea } from "@/components/ui/scroll-area";
 
-import { CONVERSATION_SECTIONS, type Conversation } from "@/lib/domain/types";
+import {
+  CONVERSATION_SECTIONS,
+  type Conversation,
+  type ConversationStatus,
+} from "@/lib/domain/types";
+
+/**
+ * A mark per bucket, so the three groups are told apart at a glance rather
+ * than by reading three headings. Shape carries the meaning — an exclamation
+ * for work waiting, a tick for finished — so it still reads without colour.
+ */
+const SECTION_ICON: Record<ConversationStatus, typeof CircleDot> = {
+  needs_attention: CircleAlert,
+  ongoing: CircleDot,
+  closed: CircleCheck,
+};
 
 interface ConversationNavProps {
   conversations: Conversation[];
@@ -33,7 +49,11 @@ export function ConversationNav({
 
           return (
             <section key={section.status}>
-              <h2 className="px-2 text-sm leading-6 font-medium text-label">
+              <h2 className="flex items-center gap-1.5 px-2 text-sm leading-6 font-medium text-label">
+                {(() => {
+                  const Icon = SECTION_ICON[section.status];
+                  return <Icon aria-hidden className="size-3.5 shrink-0" />;
+                })()}
                 {section.label}
               </h2>
               <ul className="mt-[11px] flex flex-col">

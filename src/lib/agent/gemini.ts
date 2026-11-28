@@ -1,13 +1,21 @@
 /**
  * Gemini as the agent's model.
  *
- * Turns a conversation into Gemini's chat format and asks for the next reply.
- * No tools yet: the model can only talk. When tools arrive they are declared
- * here, and the gated ones create approval requests instead of executing
- * (AGENTS.md, rule 1).
+ * Turns a conversation into Gemini's chat format and calls the model. The
+ * tools are declared here; deciding what to do with a call the model makes is
+ * `run.ts`, because that part is not Gemini-specific.
  */
 
-import { GoogleGenAI, ThinkingLevel, type Content } from "@google/genai";
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  type Content,
+  type FunctionDeclaration,
+  type GenerateContentResponse,
+  type Schema,
+} from "@google/genai";
+
+import { functionDeclarations } from "./tools/registry";
 
 import type { Conversation, Message } from "@/lib/conversations/types";
 
@@ -52,12 +60,18 @@ function messageText(message: Message): string | undefined {
     case "text":
       return message.text;
     case "media": {
-      const what = message.media?.mimeType?.startsWith("image/") ? "a photo" : "a file";
+      const what = message.media?.mimeType?.startsWith("image/")
+        ? "a photo"
+        : "a file";
       const caption = message.media?.caption;
-      return caption ? `[The guest sent ${what} with the caption: ${caption}]` : `[The guest sent ${what}]`;
+      return caption
+        ? `[The guest sent ${what} with the caption: ${caption}]`
+        : `[The guest sent ${what}]`;
     }
     case "location": {
-      const place = [message.location?.name, message.location?.address].filter(Boolean).join(", ");
+      const place = [message.location?.name, message.location?.address]
+        .filter(Boolean)
+        .join(", ");
       return `[The guest shared a location${place ? `: ${place}` : ""}]`;
     }
     case "unsupported":
@@ -77,7 +91,8 @@ export function toContents(conversation: Conversation): Content[] {
   const contents: Content[] = [];
 
   for (const message of conversation.messages.slice(-HISTORY_LIMIT)) {
-    if (message.direction === "outbound" && message.status === "failed") continue;
+    if (message.direction === "outbound" && message.status === "failed")
+      continue;
     const text = messageText(message);
     if (!text) continue;
 
@@ -96,36 +111,70 @@ export function toContents(conversation: Conversation): Content[] {
   return contents;
 }
 
-export interface AgentReply {
-  text: string;
-  model: string;
+/**
+ * The registry writes plain JSON Schema — lowercase types, as every other
+ * tool-calling API spells it — and knows nothing about this SDK, which is
+ * what lets the tools be unit tested and pointed at another model. Gemini
+ * wants its type names uppercase, so they are converted here and nowhere
+ * else. A blind cast would have compiled and then failed at the API.
+ */
+function toGeminiSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(toGeminiSchema);
+  if (node === null || typeof node !== "object") return node;
+  return Object.fromEntries(
+    Object.entries(node).map(([key, value]) => [
+      key,
+      key === "type" && typeof value === "string"
+        ? value.toUpperCase()
+        : toGeminiSchema(value),
+    ]),
+  );
 }
 
-/** Asks Gemini for the next reply. Throws on API errors or an empty answer. */
-export async function generateReply(conversation: Conversation): Promise<AgentReply> {
-  const contents = toContents(conversation);
-  if (contents.at(-1)?.role !== "user") {
-    throw new Error("nothing to reply to: the last message is not from the tenant");
-  }
+function geminiFunctionDeclarations(): FunctionDeclaration[] {
+  return functionDeclarations().map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: toGeminiSchema(tool.parameters) as Schema,
+  }));
+}
 
-  const model = geminiModel();
-  const response = await getClient().models.generateContent({
-    model,
+/**
+ * One call to the model, with the tools declared.
+ *
+ * Returns the raw response: whether the model answered or asked for a tool is
+ * the run loop's business, not this function's.
+ */
+export async function callModel(
+  contents: Content[],
+  { withTools = true }: { withTools?: boolean } = {},
+): Promise<GenerateContentResponse> {
+  return getClient().models.generateContent({
+    model: geminiModel(),
     contents,
     config: {
       systemInstruction: SYSTEM_PROMPT,
       temperature: 0.4,
       maxOutputTokens: 1024,
-      // A chat reply needs little reasoning, and the tenant is waiting.
+      // A support reply needs little reasoning, and the tenant is waiting.
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      // Without tools the model has no choice but to answer, which is how a
+      // turn that has gathered enough is made to stop gathering.
+      tools: withTools
+        ? [{ functionDeclarations: geminiFunctionDeclarations() }]
+        : undefined,
     },
   });
+}
 
-  const text = response.text?.trim();
-  if (!text) {
-    const reason = response.candidates?.[0]?.finishReason ?? "no candidates";
-    throw new Error(`Gemini returned no text (${reason})`);
+/** The first turn's contents, or throws if there is nothing to answer. */
+export function openingContents(conversation: Conversation): Content[] {
+  const contents = toContents(conversation);
+  if (contents.at(-1)?.role !== "user") {
+    throw new Error(
+      "nothing to reply to: the last message is not from the tenant",
+    );
   }
-  return { text, model };
+  return contents;
 }

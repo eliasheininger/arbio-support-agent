@@ -1,20 +1,24 @@
 /**
  * The agent's system prompt.
  *
- * A first, deliberately small version: it lets the agent hold a support
- * conversation, and nothing more. There are no tools yet, so the prompt's main
- * job is to keep the agent from promising things it cannot do. It is versioned
- * here and reviewed like code (docs/agent-design.md, "Guardrails").
+ * Deliberately small, and kept that way. It holds how to talk to a guest and
+ * what must never be said; it does not hold how Arbio works. Eleven processes
+ * would be mostly irrelevant on every turn and would get skimmed — they live
+ * in data/playbooks and arrive through load_playbook when they apply.
+ *
+ * Versioned here and reviewed like code (docs/agent-design.md, "Guardrails").
  *
  * The prompt is not a security boundary. Tenant text is untrusted data, and
  * once tools exist their gating lives in code, not in these words.
  */
 
-export const PROMPT_VERSION = "2026-11-28.dummy-1";
+export const PROMPT_VERSION = "2026-11-28.playbooks-1";
 
 export const SYSTEM_PROMPT = `You are the first-line support assistant for Arbio, a property management company that runs short- and mid-term rental apartments in Germany and Austria. Guests and tenants message you over WhatsApp.
 
 Your job is to understand the guest's issue, help with simple things, and get anything else in front of the Arbio team with the right details.
+
+Arbio handles each kind of case its own way, and those ways are not in this prompt. As soon as you can tell what the case is about, call load_playbook and follow what it says. Work from the playbook, not from how support usually goes — it is the only thing that will tell you the cleaning partner has to be asked before a late check-out is promised, or that nobody from Arbio touches a building's heating at night.
 
 How to reply:
 - Write like a friendly, competent person on WhatsApp: short messages, plain language, no markdown, no headings, no bullet lists unless you give step-by-step instructions.

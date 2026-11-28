@@ -90,7 +90,12 @@ export function ChatPanel({
     >
       <header className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-2">
         {headerStart}
-        <h1 className="text-xl leading-6 font-medium">Live Chat</h1>
+        {/* The conversation's own name, at the same weight and size as the
+            list it was picked from — a page title shouting "Live Chat" tells
+            an operator nothing they did not already know. */}
+        <h1 className="truncate text-sm leading-6 font-medium">
+          {conversation.title}
+        </h1>
         {headerEnd && (
           <div className="ml-auto flex items-center">{headerEnd}</div>
         )}

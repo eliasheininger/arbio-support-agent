@@ -8,9 +8,26 @@
 
 import { connection } from "next/server";
 
+import { getAgentState } from "@/lib/agent/state";
+import { findReservationsByPhone, getUnit } from "@/lib/arbio/queries";
 import { listConversations } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
 import { resolveConfig } from "@/lib/whatsapp";
+
+/** The stay behind a number, flattened to what the context panel shows. */
+function bookingFor(waId: string) {
+  const match = findReservationsByPhone(waId)[0];
+  if (!match) return null;
+  const unit = match.unitId ? getUnit(match.unitId) : undefined;
+  return {
+    reservationId: match.reservationId,
+    property: unit?.name ?? match.listingName ?? null,
+    guestName: match.guestName ?? null,
+    arrivalDate: match.arrivalDate ?? null,
+    departureDate: match.departureDate ?? null,
+    stayStatus: match.stayStatus,
+  };
+}
 
 export async function GET(): Promise<Response> {
   // Cache Components is enabled (next.config.ts), so a GET handler is
@@ -23,6 +40,13 @@ export async function GET(): Promise<Response> {
   const conversations = (await listConversations()).map((conversation) => ({
     ...conversation,
     serviceWindow: serviceWindow(conversation),
+    // What the agent is waiting on and what it is doing. The dashboard needs
+    // it beside the messages; fetching it separately would let the two drift.
+    agent: getAgentState(conversation.id),
+    // Resolved here because the dashboard runs in the browser and the
+    // dataset is on disk. Without it the context panel can only say
+    // "Not linked yet" about a guest whose booking we can see perfectly well.
+    booking: bookingFor(conversation.waId),
   }));
 
   return Response.json({

@@ -38,18 +38,27 @@ import type { Conversation as StoredConversation } from "@/lib/conversations/typ
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
 
-/**
- * How long an approved vendor request takes to come back.
- *
- * A stand-in for the real integration: today nothing actually calls a plumber,
- * so the dashboard fakes the callback to show the full lifecycle. When the
- * agent runtime owns this, the completion arrives from the store instead and
- * this constant goes away.
- */
-const VENDOR_CALLBACK_MS = 6000;
-
 /** How often the dashboard asks the gateway what it has recorded. */
 const LIVE_POLL_MS = 2000;
+
+/**
+ * Has the gateway echoed this message back to us?
+ *
+ * An operator's message is shown immediately so the thread feels responsive,
+ * and the same message then returns from the store on the next poll. Without
+ * this the two sit side by side and every manual reply looks like it was sent
+ * twice. Matched on author and text, because the store mints its own id and
+ * cannot know the one we invented.
+ */
+function alreadyStored(local: Message, stored: Message[]): boolean {
+  if (local.kind !== "text") return false;
+  return stored.some(
+    (candidate) =>
+      candidate.kind === "text" &&
+      candidate.author === local.author &&
+      candidate.body === local.body,
+  );
+}
 
 /**
  * The conversations the gateway has actually recorded.
@@ -80,9 +89,12 @@ function useLiveConversations(): Conversation[] | null {
           conversations: StoredConversation[];
         };
         setLive(data.conversations.map(toDashboardConversation));
-      } catch {
-        // A dev-server restart or a dropped request. The next tick retries;
-        // the dashboard keeps showing what it last had rather than blanking.
+      } catch (cause) {
+        // A dev-server restart or a dropped request: the next tick retries and
+        // the dashboard keeps what it last had. Logged because swallowing it
+        // silently makes the fallback to seeded data look like a mystery
+        // rather than a failed fetch.
+        console.error("[dashboard] live conversations unavailable", cause);
       }
     }
 
@@ -208,9 +220,6 @@ export function Workspace({
     Record<string, { messages: Message[]; actions: ActiveAction[] }>
   >({});
 
-  const timers = useRef<number[]>([]);
-  useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
-
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!event.metaKey && !event.ctrlKey) return;
@@ -247,7 +256,12 @@ export function Workspace({
           ...conversation,
           mode: modes[conversation.id] ?? conversation.mode,
           messages: outcome
-            ? [...conversation.messages, ...outcome.messages]
+            ? [
+                ...conversation.messages,
+                ...outcome.messages.filter(
+                  (local) => !alreadyStored(local, conversation.messages),
+                ),
+              ]
             : conversation.messages,
           activeActions: outcome
             ? [...conversation.activeActions, ...outcome.actions]
@@ -275,85 +289,62 @@ export function Workspace({
    * happening and starts the work, which the operator then watches in the
    * context panel. No time is promised — only that it is under way.
    */
-  const approve = useCallback(
-    (conversation: Conversation, approval: ApprovalRequest) => {
-      decide(approval.id, "approved");
-
-      const subject = approval.subject.toLowerCase();
-      const startedAt = localTimestamp();
-
-      const message: Message = {
-        id: `${approval.id}-confirmation`,
-        kind: "text",
-        author: "agent",
-        body: `We are contacting a ${subject} for you — I will confirm as soon as it is arranged.`,
-        sentAt: startedAt,
-      };
-
-      const action: ActiveAction = {
-        id: `${approval.id}-active`,
-        action: approval.action,
-        label: `Contacting ${subject}`,
-        outcomeLabel: `Contacted ${subject}`,
-        detail: `${approval.vendor.name} · ${approval.vendor.distanceKm} km away`,
-        startedAt,
-        status: "in_progress",
-      };
-
-      setOutcomes((current) => {
-        const previous = current[conversation.id] ?? {
-          messages: [],
-          actions: [],
-        };
-        return {
-          ...current,
-          [conversation.id]: {
-            messages: [...previous.messages, message],
-            actions: [...previous.actions, action],
-          },
-        };
+  /**
+   * Let an approval through.
+   *
+   * The server owns what happens next: it records the decision, starts the
+   * work, and tells the guest. The card is cleared here straight away so the
+   * click feels immediate, and the next poll brings back the real action and
+   * the real message rather than a guess at them.
+   */
+  const decideApproval = useCallback(
+    (approvalId: string, decision: "approved" | "declined") => {
+      decide(approvalId, decision);
+      void fetch("/api/approvals", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ approvalId, decision }),
+      }).catch((cause) => {
+        // The optimistic clear was wrong; the next poll puts the card back.
+        console.error("[dashboard] deciding the approval failed", cause);
       });
-
-      // The vendor comes back: the action settles and the agent relays what it
-      // was told. Relaying a confirmed time is fine — inventing one is not.
-      const timer = window.setTimeout(() => {
-        const completedAt = localTimestamp();
-
-        setOutcomes((current) => {
-          const previous = current[conversation.id];
-          if (!previous) return current;
-          return {
-            ...current,
-            [conversation.id]: {
-              messages: [
-                ...previous.messages,
-                {
-                  id: `${approval.id}-update`,
-                  kind: "text",
-                  author: "agent",
-                  body: `The ${subject} has confirmed — they will be with you in about 30 minutes.`,
-                  sentAt: completedAt,
-                },
-              ],
-              actions: previous.actions.map((existing) =>
-                existing.id === action.id
-                  ? {
-                      ...existing,
-                      status: "done" as const,
-                      completedAt,
-                      update: "Arriving in about 30 minutes",
-                    }
-                  : existing,
-              ),
-            },
-          };
-        });
-      }, VENDOR_CALLBACK_MS);
-
-      timers.current.push(timer);
     },
     [decide],
   );
+
+  /**
+   * Record how an approved action turned out.
+   *
+   * The server relays the text to the guest and settles the action; the next
+   * poll brings both back. Nothing else can know a plumber said 16:00.
+   */
+  const completeAction = useCallback((actionId: string, update: string) => {
+    void fetch("/api/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actionId, update }),
+    }).catch((cause) => {
+      console.error("[dashboard] recording the outcome failed", cause);
+    });
+  }, []);
+
+  /**
+   * Take an action the agent was waiting on onto a person's desk.
+   *
+   * The agent sent an email and is waiting to read the answer. When the
+   * answer does not come, somebody has to chase it — this is that move. The
+   * next poll brings it back as a human task under "Needs you", with the
+   * outcome box on it.
+   */
+  const takeOverAction = useCallback((actionId: string) => {
+    void fetch("/api/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actionId, takeOver: true }),
+    }).catch((cause) => {
+      console.error("[dashboard] taking the action over failed", cause);
+    });
+  }, []);
 
   const setMessageStatus = useCallback(
     (
@@ -470,10 +461,8 @@ export function Workspace({
         >
           <ChatPanel
             conversation={selected}
-            onApprove={() => {
-              if (selected.approval) approve(selected, selected.approval);
-            }}
-            onDecline={(id) => decide(id, "declined")}
+            onApprove={(id) => decideApproval(id, "approved")}
+            onDecline={(id) => decideApproval(id, "declined")}
             onSend={sendMessage}
             onModeChange={(mode) =>
               setModes((current) => ({ ...current, [selected.id]: mode }))
@@ -502,7 +491,11 @@ export function Workspace({
         <>
           <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
           <ResizablePanel defaultSize="24%" minSize="18%" maxSize="36%">
-            <ContextPanel conversation={selected} />
+            <ContextPanel
+              conversation={selected}
+              onCompleteAction={completeAction}
+              onTakeOverAction={takeOverAction}
+            />
           </ResizablePanel>
         </>
       )}

@@ -50,21 +50,27 @@ export function ApprovalCard({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        <div className="flex items-center gap-3">
-          <Avatar className="size-9">
-            <AvatarFallback className="bg-[#eeeeee] text-xs text-muted-foreground">
-              {approval.vendor.name.slice(0, 2).toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
-          <div className="min-w-0">
-            <p className="truncate text-sm leading-6 font-medium">
-              {approval.vendor.name}
-            </p>
-            <p className="text-sm text-[#959595]">
-              {approval.vendor.distanceKm} km away
-            </p>
+        {/* Only some actions have a counterparty. A refund has none, and an
+            empty avatar row would read as missing data rather than absence. */}
+        {approval.party && (
+          <div className="flex items-center gap-3">
+            <Avatar className="size-9">
+              <AvatarFallback className="bg-[#eeeeee] text-xs text-muted-foreground">
+                {approval.party.name.slice(0, 2).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+            <div className="min-w-0">
+              <p className="truncate text-sm leading-6 font-medium">
+                {approval.party.name}
+              </p>
+              {approval.party.detail && (
+                <p className="text-sm text-[#959595]">
+                  {approval.party.detail}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         <dl className="overflow-hidden rounded-md border border-border">
           {approval.facts.map((fact, index) => (
