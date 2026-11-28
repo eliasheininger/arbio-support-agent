@@ -1,4 +1,10 @@
-import { CalendarDays, Check, House, UserRound } from "lucide-react";
+import {
+  CalendarDays,
+  Check,
+  House,
+  TriangleAlert,
+  UserRound,
+} from "lucide-react";
 import { cn } from "cn";
 
 import {
@@ -11,7 +17,7 @@ import {
 } from "@/components/reui/stepper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { Conversation } from "@/lib/domain/types";
+import type { ActiveAction, Conversation } from "@/lib/domain/types";
 import { timeOf } from "@/lib/time";
 
 const PANEL =
@@ -41,28 +47,9 @@ export function ContextPanel({ conversation }: { conversation: Conversation }) {
                 Ongoing Action
               </CardTitle>
             </CardHeader>
-            <CardContent className="flex flex-col gap-3">
+            <CardContent className="flex flex-col gap-4">
               {activeActions.map((action) => (
-                <div key={action.id} className="flex items-start gap-2.5">
-                  <span
-                    aria-hidden
-                    className="relative mt-1.5 flex size-2 shrink-0"
-                  >
-                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-unread opacity-75" />
-                    <span className="relative inline-flex size-2 rounded-full bg-unread" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium">{action.label}</p>
-                    {action.detail && (
-                      <p className="truncate text-sm text-muted-foreground">
-                        {action.detail}
-                      </p>
-                    )}
-                    <p className="mt-0.5 text-xs text-timestamp">
-                      Started {timeOf(action.startedAt)}
-                    </p>
-                  </div>
-                </div>
+                <ActionRow key={action.id} action={action} />
               ))}
             </CardContent>
           </Card>
@@ -164,5 +151,66 @@ function DetailRow({
       <span className="sr-only">{label}:</span>
       <span className="min-w-0 truncate">{value}</span>
     </p>
+  );
+}
+
+/**
+ * One approved action, in whichever state it has reached.
+ *
+ * Running work pulses so it reads as live at a glance; settled work stops
+ * moving and leads with what came back, which is the only part an operator
+ * still needs once the agent has done its job.
+ */
+function ActionRow({ action }: { action: ActiveAction }) {
+  const isRunning = action.status === "in_progress";
+  const failed = action.status === "failed";
+  const heading = isRunning
+    ? action.label
+    : (action.outcomeLabel ?? action.label);
+
+  return (
+    <div className="flex items-start gap-2.5">
+      <span
+        aria-hidden
+        className="mt-0.5 flex size-4 shrink-0 items-center justify-center"
+      >
+        {isRunning && (
+          <span className="relative flex size-2">
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-unread opacity-75" />
+            <span className="relative inline-flex size-2 rounded-full bg-unread" />
+          </span>
+        )}
+        {action.status === "done" && (
+          <span className="flex size-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <Check className="size-2.5" strokeWidth={3} />
+          </span>
+        )}
+        {failed && <TriangleAlert className="size-4 text-destructive" />}
+      </span>
+
+      <div className="min-w-0 flex-1">
+        <p className={cn("text-sm font-medium", failed && "text-destructive")}>
+          {heading}
+        </p>
+        {action.detail && (
+          <p className="truncate text-sm text-muted-foreground">
+            {action.detail}
+          </p>
+        )}
+        {action.update && (
+          <p className="mt-1.5 rounded-md bg-muted px-2 py-1.5 text-sm">
+            {action.update}
+          </p>
+        )}
+        <p className="mt-1 text-xs text-timestamp">
+          {isRunning
+            ? `Started ${timeOf(action.startedAt)}`
+            : `${failed ? "Failed" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
+        </p>
+      </div>
+      <span className="sr-only">
+        {isRunning ? "In progress" : failed ? "Failed" : "Done"}
+      </span>
+    </div>
   );
 }

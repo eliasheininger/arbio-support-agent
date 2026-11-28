@@ -81,16 +81,29 @@ export interface ApprovalRequest {
  * refund has to clear. This is what the operator sees in the meantime, so an
  * approval does not simply vanish with nothing to show for it.
  */
+export type ActiveActionStatus = "in_progress" | "done" | "failed";
+
 export interface ActiveAction {
   id: string;
   /** The tool that was approved, e.g. `request_vendor`. */
   action: string;
-  /** Operator-facing line, e.g. "Contacting plumber". */
+  /** Operator-facing line while it runs, e.g. "Contacting plumber". */
   label: string;
+  /**
+   * Replaces `label` once the action settles, e.g. "Contacted plumber".
+   * Held rather than derived so each tool can word its own outcome.
+   */
+  outcomeLabel?: string;
   /** Supporting detail, e.g. "Müller Sanitär · 4.8 km away". */
   detail?: string;
+  /**
+   * What came back, e.g. "Arriving in about 30 minutes". This is the part
+   * worth reading — the reason an operator looks at a finished action at all.
+   */
+  update?: string;
   startedAt: string;
-  status: "in_progress" | "done" | "failed";
+  completedAt?: string;
+  status: ActiveActionStatus;
 }
 
 /** One step in the ticket's resolution checklist. */

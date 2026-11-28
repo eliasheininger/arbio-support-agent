@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -34,6 +35,16 @@ import type {
 import { localTimestamp } from "@/lib/time";
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
+
+/**
+ * How long an approved vendor request takes to come back.
+ *
+ * A stand-in for the real integration: today nothing actually calls a plumber,
+ * so the dashboard fakes the callback to show the full lifecycle. When the
+ * agent runtime owns this, the completion arrives from the store instead and
+ * this constant goes away.
+ */
+const VENDOR_CALLBACK_MS = 6000;
 
 interface Panes {
   nav: boolean;
@@ -146,6 +157,9 @@ export function Workspace({
     Record<string, { messages: Message[]; actions: ActiveAction[] }>
   >({});
 
+  const timers = useRef<number[]>([]);
+  useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!event.metaKey && !event.ctrlKey) return;
@@ -209,6 +223,7 @@ export function Workspace({
         id: `${approval.id}-active`,
         action: approval.action,
         label: `Contacting ${subject}`,
+        outcomeLabel: `Contacted ${subject}`,
         detail: `${approval.vendor.name} · ${approval.vendor.distanceKm} km away`,
         startedAt,
         status: "in_progress",
@@ -227,6 +242,44 @@ export function Workspace({
           },
         };
       });
+
+      // The vendor comes back: the action settles and the agent relays what it
+      // was told. Relaying a confirmed time is fine — inventing one is not.
+      const timer = window.setTimeout(() => {
+        const completedAt = localTimestamp();
+
+        setOutcomes((current) => {
+          const previous = current[conversation.id];
+          if (!previous) return current;
+          return {
+            ...current,
+            [conversation.id]: {
+              messages: [
+                ...previous.messages,
+                {
+                  id: `${approval.id}-update`,
+                  kind: "text",
+                  author: "agent",
+                  body: `The ${subject} has confirmed — they will be with you in about 30 minutes.`,
+                  sentAt: completedAt,
+                },
+              ],
+              actions: previous.actions.map((existing) =>
+                existing.id === action.id
+                  ? {
+                      ...existing,
+                      status: "done" as const,
+                      completedAt,
+                      update: "Arriving in about 30 minutes",
+                    }
+                  : existing,
+              ),
+            },
+          };
+        });
+      }, VENDOR_CALLBACK_MS);
+
+      timers.current.push(timer);
     },
     [decide],
   );
