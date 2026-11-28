@@ -15,6 +15,7 @@ import type { NextRequest } from "next/server";
 
 import {
   completeAction,
+  ensureStateLoaded,
   findAction,
   markProgress,
   takeOverAction,
@@ -38,6 +39,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   } catch {
     return Response.json({ error: "expected a JSON body" }, { status: 400 });
   }
+
+  await ensureStateLoaded();
 
   const actionId = typeof body.actionId === "string" ? body.actionId : "";
   const update = typeof body.update === "string" ? body.update.trim() : "";

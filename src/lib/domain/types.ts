@@ -154,6 +154,39 @@ export interface ResolutionStep {
  */
 export type ConversationMode = "auto" | "manual";
 
+/**
+ * The agent's view that a case is finished, held for the operator to answer.
+ *
+ * Only ever set in manual mode. On auto the agent closes a case itself; once
+ * a person is answering the guest, ending their case is their call, so the
+ * agent's `close_case` stops here and the dashboard asks.
+ */
+/**
+ * The agent stepping back, and why.
+ *
+ * Unlike a close suggestion this is not a question — by the time it reaches
+ * the dashboard the conversation is already manual, because the agent told
+ * the guest a colleague was taking over and that has to be true before
+ * anyone reads it. The card reports; it does not ask permission.
+ */
+export interface Handover {
+  reason: string;
+  urgency: "urgent" | "high" | "medium" | "low";
+  /** How the agent thinks the guest should be reached. */
+  channel?: "phone" | "email";
+  /** ISO 8601. */
+  at: string;
+  /** Set once an operator has said they have it. */
+  acknowledgedAt?: string;
+}
+
+export interface CloseSuggestion {
+  /** What the guest confirmed, in the agent's words. Shown on the card. */
+  reason: string;
+  /** ISO 8601. */
+  at: string;
+}
+
 /** The context an operator needs without leaving the screen. */
 export interface ConversationDetails {
   property: string;
@@ -178,6 +211,10 @@ export interface Conversation {
   messages: Message[];
   /** Present when the agent is waiting on a human decision. */
   approval?: ApprovalRequest;
+  /** Present when the agent thinks this is over and manual mode held it back. */
+  closeSuggestion?: CloseSuggestion;
+  /** Present when the agent handed this to a person and stopped replying. */
+  handover?: Handover;
   /** Approved actions the agent is still carrying out. */
   activeActions: ActiveAction[];
   resolution: ResolutionStep[];
