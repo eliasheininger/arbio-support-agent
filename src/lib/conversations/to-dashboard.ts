@@ -25,6 +25,7 @@ import type {
   Conversation as StoredConversation,
   DeliveryStatus,
   Message as StoredMessage,
+  Transcription,
 } from "./types";
 
 /** Shown when no booking matches the number. */
@@ -102,6 +103,17 @@ function toLocalIso(iso: string): string {
   return localTimestamp(new Date(iso));
 }
 
+function voiceBody(message: StoredMessage, transcription: Transcription): string {
+  switch (transcription.state) {
+    case "pending":
+      return "[transcribing…]";
+    case "failed":
+      return `[could not be transcribed: ${transcription.error ?? "unknown reason"}]`;
+    case "done":
+      return message.text ?? "";
+  }
+}
+
 function toMessage(message: StoredMessage): DashboardMessage {
   const base = {
     id: message.id,
@@ -110,6 +122,11 @@ function toMessage(message: StoredMessage): DashboardMessage {
     sentAt: toLocalIso(message.createdAt),
     status: toDeliveryStatus(message.status),
   };
+
+  const transcription = message.media?.transcription;
+  if (transcription) {
+    return { ...base, kind: "text", voice: true, body: voiceBody(message, transcription) };
+  }
 
   // Media arrives as a provider id, not a URL — the binary is fetched
   // separately and nothing does that yet. Show that something was sent

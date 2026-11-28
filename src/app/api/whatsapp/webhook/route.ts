@@ -28,6 +28,7 @@ import {
   recordInbound,
 } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
+import { transcribeIfVoice } from "@/lib/speech/transcribe";
 import { resolveConfig } from "@/lib/whatsapp";
 import { isWebhookPayload, normalizePayload } from "@/lib/whatsapp/normalize";
 import { SIGNATURE_HEADER, resolveVerificationChallenge, verifySignature } from "@/lib/whatsapp/signature";
@@ -114,7 +115,16 @@ export async function POST(request: NextRequest): Promise<Response> {
   //    after — an LLM call must never sit between Meta and its 200.
   if (fresh.length > 0) {
     after(async () => {
-      for (const { message, conversation } of fresh) {
+      // Before the agent, and also when it is off: operators read them too. All
+      // at once, because a turn waits for the other voice messages in its
+      // conversation and would wait for one this loop has not reached.
+      const readable = await Promise.all(
+        fresh.map(async ({ message, conversation }) => ({
+          message: await transcribeIfVoice(message),
+          conversation,
+        })),
+      );
+      for (const { message, conversation } of readable) {
         try {
           await handleInboundMessage(message, conversation);
         } catch (cause) {

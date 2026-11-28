@@ -176,6 +176,13 @@ export const memoryStore: ConversationStore = {
     }
   },
 
+  async setTranscription(messageId, transcription, text) {
+    const message = findMessage(messageId);
+    if (!message?.media) return;
+    message.media = { ...message.media, transcription };
+    if (text !== undefined) message.text = text;
+  },
+
   async reset() {
     const scope = globalThis as GlobalWithStore;
     delete scope[GLOBAL_KEY];

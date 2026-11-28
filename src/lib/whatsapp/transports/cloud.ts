@@ -10,12 +10,14 @@
 
 import type { WhatsAppConfig } from "../config";
 import {
+  MEDIA_MAX_BYTES,
   TEXT_BODY_MAX_LENGTH,
+  type MediaResponse,
   type SendErrorResponse,
   type SendResponse,
   type SendTextRequest,
 } from "../types";
-import type { SendResult, WhatsAppTransport } from "./types";
+import type { MediaResult, SendResult, WhatsAppTransport } from "./types";
 
 const GRAPH_HOST = "https://graph.facebook.com";
 
@@ -26,6 +28,9 @@ function isRetryable(httpStatus: number, code?: number): boolean {
   // 130429 rate limit hit, 131056 pair rate limit, 133016 temporarily unavailable.
   return code === 130429 || code === 131056 || code === 133016;
 }
+
+/** Upper bound on each of the two requests a media download takes. */
+const MEDIA_TIMEOUT_MS = 30_000;
 
 /** Pauses between attempts when Meta cannot be reached. */
 const RETRY_DELAYS_MS = [500, 2_000, 5_000];
@@ -70,7 +75,7 @@ async function fetchWithRetry(url: string, init: RequestInit): Promise<Response>
       return await fetch(url, init);
     } catch (error) {
       if (attempt >= RETRY_DELAYS_MS.length || !neverConnected(error)) throw error;
-      console.warn(`[whatsapp:cloud] send attempt ${attempt + 1}: ${describeNetworkError(error)}`);
+      console.warn(`[whatsapp:cloud] attempt ${attempt + 1}: ${describeNetworkError(error)}`);
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
     }
   }
@@ -82,6 +87,60 @@ async function fetchWithRetry(url: string, init: RequestInit): Promise<Response>
  */
 function address(waId: string): Pick<SendTextRequest, "to" | "recipient"> {
   return /^[A-Z]{2}\./.test(waId) ? { recipient: waId } : { to: waId };
+}
+
+/**
+ * Meta serves media from its own hosts. The download carries our access token,
+ * so it goes nowhere else, whatever url comes back.
+ */
+function isMetaHost(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === "https:" &&
+    ["fbsbx.com", "facebook.com", "whatsapp.net"].some(
+      (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`),
+    )
+  );
+}
+
+/** Reads a body up to the limit. The declared size is only a claim. */
+async function readLimited(response: Response, limit: number): Promise<ArrayBuffer | undefined> {
+  if (!response.body) return new ArrayBuffer(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return data.buffer;
+}
+
+function graphError(status: number, text: string): string {
+  try {
+    const { error } = JSON.parse(text) as SendErrorResponse;
+    if (error?.message) return `Cloud API ${status}: ${error.message}`;
+  } catch {
+    // Not JSON; the status says enough. The body may be a whole HTML page.
+  }
+  return `Cloud API ${status}`;
 }
 
 export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport {
@@ -168,6 +227,45 @@ export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport 
       }
 
       return { ok: true, providerMessageId };
+    },
+
+    async fetchMedia(mediaId): Promise<MediaResult> {
+      const authorized = (): RequestInit => ({
+        headers: { authorization: `Bearer ${config.accessToken}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
+      });
+
+      try {
+        // The webhook carries only an id. Meta exchanges it for a short-lived
+        // url, and only for media sent to the number we name.
+        const lookup = await fetchWithRetry(
+          `${GRAPH_HOST}/${config.graphApiVersion}/${encodeURIComponent(mediaId)}` +
+            `?phone_number_id=${config.phoneNumberId}`,
+          authorized(),
+        );
+        const text = await lookup.text();
+        if (!lookup.ok) return { ok: false, error: graphError(lookup.status, text) };
+
+        const { url, file_size: size } = JSON.parse(text) as MediaResponse;
+        if (!url || !isMetaHost(url)) {
+          return { ok: false, error: "the Cloud API returned no usable media url" };
+        }
+        const tooLarge = `the file is larger than ${MEDIA_MAX_BYTES / 1024 / 1024} MB`;
+        if (size !== undefined && size > MEDIA_MAX_BYTES) return { ok: false, error: tooLarge };
+
+        const download = await fetchWithRetry(url, authorized());
+        if (!download.ok) {
+          return { ok: false, error: `media download failed with ${download.status}` };
+        }
+        const data = await readLimited(download, MEDIA_MAX_BYTES);
+        return data ? { ok: true, data } : { ok: false, error: tooLarge };
+      } catch (cause) {
+        return {
+          ok: false,
+          error: `network error fetching media: ${describeNetworkError(cause)}`,
+        };
+      }
     },
   };
 }

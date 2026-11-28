@@ -15,7 +15,7 @@ import { databaseUrl } from "@/lib/db/client";
 import { memoryStore } from "./store-memory";
 import { postgresStore } from "./store-postgres";
 import type { ConversationStore, InboundInput, OutboundInput } from "./store-types";
-import type { DeliveryStatus } from "./types";
+import type { DeliveryStatus, Transcription } from "./types";
 
 export type { InboundInput, InboundResult, OutboundInput } from "./store-types";
 export { ResetRefusedError } from "./store-types";
@@ -89,6 +89,11 @@ export function applyDeliveryStatus(
   error?: string,
 ) {
   return store().applyDeliveryStatus(providerMessageId, status, error);
+}
+
+/** Stores how transcribing a voice message went, and its text if it worked. */
+export function setTranscription(messageId: string, transcription: Transcription, text?: string) {
+  return store().setTranscription(messageId, transcription, text);
 }
 
 /**

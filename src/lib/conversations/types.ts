@@ -24,12 +24,22 @@ export type DeliveryStatus = "pending" | "sent" | "delivered" | "read" | "failed
 
 export type MessageKind = "text" | "media" | "location" | "unsupported";
 
+/** Where a voice message is on its way to text. The text itself is `Message.text`. */
+export interface Transcription {
+  state: "pending" | "done" | "failed";
+  provider?: "gradium";
+  /** Why it failed, shown to the operator. */
+  error?: string;
+}
+
 export interface MessageMedia {
   /** Provider media id; the binary is fetched separately. */
   providerId: string;
   mimeType?: string;
   caption?: string;
   filename?: string;
+  /** Set for audio only. */
+  transcription?: Transcription;
 }
 
 export interface Message {
@@ -69,6 +79,11 @@ export interface Conversation {
   lastMessageAt: string;
   /** When the tenant last wrote. Drives the 24-hour service window. */
   lastInboundAt?: string;
+}
+
+/** A voice message nobody can read yet. */
+export function isPendingTranscription(message: Pick<Message, "media">): boolean {
+  return message.media?.transcription?.state === "pending";
 }
 
 /** Meta's customer service window: 24 hours from the tenant's last message. */

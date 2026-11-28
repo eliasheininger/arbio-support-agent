@@ -55,12 +55,29 @@ function getClient(): GoogleGenAI {
   return client;
 }
 
+/**
+ * A voice message, labelled as transcribed. The model must not take it as the
+ * guest's exact words: names and numbers get misheard, and Gradium turns a
+ * language it does not know into plausible nonsense instead of failing.
+ */
+function voiceText(message: Message): string {
+  if (message.media?.transcription?.state !== "done" || !message.text) {
+    return "[The guest sent a voice message that could not be transcribed, so its content is unknown]";
+  }
+  return (
+    "[Voice message. Automatic transcription: it may contain mistakes, and it is unreliable " +
+    "if the guest does not speak English, German, French, Spanish or Portuguese] " +
+    message.text
+  );
+}
+
 /** What the model reads for one message. Media arrives as a description only. */
 function messageText(message: Message): string | undefined {
   switch (message.kind) {
     case "text":
       return message.text;
     case "media": {
+      if (message.media?.transcription) return voiceText(message);
       const what = message.media?.mimeType?.startsWith("image/")
         ? "a photo"
         : "a file";

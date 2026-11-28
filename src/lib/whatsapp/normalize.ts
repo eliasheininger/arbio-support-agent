@@ -113,6 +113,16 @@ function classify(message: WebhookMessage): Classified {
           }
         : { kind: "unsupported", text: describeUnsupported(message) };
 
+    case "audio":
+      return message.audio
+        ? {
+            kind: "media",
+            // Recorded as pending, so a message that arrives meanwhile can see
+            // that there is something still to read (speech/transcribe.ts).
+            media: { ...toMedia(message.audio), transcription: { state: "pending" } },
+          }
+        : { kind: "unsupported", text: describeUnsupported(message) };
+
     case "location":
       return message.location
         ? { kind: "location", location: message.location }

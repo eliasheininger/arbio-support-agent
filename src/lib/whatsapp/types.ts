@@ -78,7 +78,8 @@ export interface WebhookMessage {
   type: WebhookMessageType;
   text?: { body: string };
   image?: WebhookMedia;
-  audio?: WebhookMedia;
+  /** `voice` is true for a recording, false for a forwarded audio file. */
+  audio?: WebhookMedia & { voice?: boolean };
   video?: WebhookMedia;
   document?: WebhookMedia & { filename?: string };
   sticker?: WebhookMedia;
@@ -133,6 +134,15 @@ export interface WebhookError {
 /* Outbound: send requests and responses                                      */
 /* -------------------------------------------------------------------------- */
 
+/** Largest file we download. */
+export const MEDIA_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Largest voice message we transcribe. Far above any spoken message (Ogg/Opus
+ * is about 2 KB per second), and a bound on what one message can cost us.
+ */
+export const VOICE_MAX_BYTES = 4 * 1024 * 1024;
+
 /** Body text is capped at 4096 characters by Meta. */
 export const TEXT_BODY_MAX_LENGTH = 4096;
 
@@ -154,6 +164,13 @@ export interface SendResponse {
   messaging_product: "whatsapp";
   contacts: Array<{ input: string; wa_id: string }>;
   messages: Array<{ id: string; message_status?: string }>;
+}
+
+/** `GET /<media-id>`. The url works for five minutes. */
+export interface MediaResponse {
+  url?: string;
+  mime_type?: string;
+  file_size?: number;
 }
 
 export interface SendErrorResponse {
