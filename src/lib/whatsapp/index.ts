@@ -7,13 +7,13 @@
  */
 
 import {
+  getConversationByWaId,
   markFailed,
   markSent,
   recordOutbound,
 } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
 import type { Message, MessageAuthor } from "@/lib/conversations/types";
-import { getConversation } from "@/lib/conversations/store";
 
 import { resolveConfig, type WhatsAppConfig } from "./config";
 import { createCloudTransport } from "./transports/cloud";
@@ -70,7 +70,7 @@ export async function sendText(params: {
   // A tenant we have never heard from has no open window either, so the check
   // runs whether or not a conversation exists. Meta would reject the send; this
   // fails earlier and says why.
-  const conversation = getConversation(waId);
+  const conversation = await getConversationByWaId(waId);
   if (!allowOutsideWindow) {
     const window = serviceWindow(conversation ?? {});
     if (!window.open) {
@@ -84,14 +84,14 @@ export async function sendText(params: {
     }
   }
 
-  const message = recordOutbound({ waId, author, text: body });
+  const message = await recordOutbound({ waId, author, text: body });
   const result = await transport.sendText({ to: waId, body });
 
   if (!result.ok) {
-    markFailed(message.id, result.error);
+    await markFailed(message.id, result.error);
     return { ok: false, message, error: result.error, code: "send_failed" };
   }
 
-  markSent(message.id, result.providerMessageId);
+  await markSent(message.id, result.providerMessageId);
   return { ok: true, message };
 }

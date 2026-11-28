@@ -18,3 +18,4 @@ to a page.
 - [0002 — Next.js with the App Router and Tailwind CSS](0002-nextjs-app-router-and-tailwind.md)
 - [0003 — Meta's WhatsApp Cloud API, behind a swappable transport](0003-whatsapp-cloud-api-with-a-swappable-transport.md)
 - [0004 — Supabase (Postgres) as the data store](0004-supabase-postgres.md)
+- [0005 — Gemini as the LLM provider](0005-gemini-as-the-llm-provider.md)
