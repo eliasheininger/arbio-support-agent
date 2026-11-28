@@ -39,6 +39,11 @@ export function ConversationNav({
               <ul className="mt-[11px] flex flex-col">
                 {items.map((conversation) => {
                   const isSelected = conversation.id === selectedId;
+                  // A conversation the agent is actively working on says so,
+                  // whether or not anyone has read it yet.
+                  const running = conversation.activeActions.some(
+                    (action) => action.status === "in_progress",
+                  );
                   return (
                     <li key={conversation.id}>
                       <button
@@ -52,11 +57,18 @@ export function ConversationNav({
                         )}
                       >
                         <span className="truncate">{conversation.title}</span>
-                        {conversation.unread && (
+                        {(conversation.unread || running) && (
                           <span
-                            className="size-2 shrink-0 rounded-full bg-unread"
-                            aria-label="Unread messages"
-                          />
+                            className="relative flex size-2 shrink-0"
+                            aria-label={
+                              running ? "Action in progress" : "Unread messages"
+                            }
+                          >
+                            {running && (
+                              <span className="absolute inline-flex size-full animate-ping rounded-full bg-unread opacity-75" />
+                            )}
+                            <span className="relative inline-flex size-2 rounded-full bg-unread" />
+                          </span>
                         )}
                       </button>
                     </li>

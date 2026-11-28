@@ -176,24 +176,38 @@ export function Workspace({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [toggleNav, toggleContext]);
 
-  const selected = useMemo(() => {
-    const match = conversations.find((c) => c.id === selectedId);
-    const base = match ?? conversations[0];
-    const status = decisions[base.approval?.id ?? ""];
-    const outcome = outcomes[base.id];
-    return {
-      ...base,
-      mode: modes[base.id] ?? base.mode,
-      messages: outcome
-        ? [...base.messages, ...outcome.messages]
-        : base.messages,
-      activeActions: outcome
-        ? [...base.activeActions, ...outcome.actions]
-        : base.activeActions,
-      approval:
-        base.approval && status ? { ...base.approval, status } : base.approval,
-    };
-  }, [conversations, selectedId, decisions, modes, outcomes]);
+  /**
+   * Every conversation with the local decisions applied, not just the open
+   * one — the navigation needs to know which conversations have work running
+   * so it can say so.
+   */
+  const merged = useMemo(
+    () =>
+      conversations.map((conversation) => {
+        const outcome = outcomes[conversation.id];
+        const status = decisions[conversation.approval?.id ?? ""];
+        return {
+          ...conversation,
+          mode: modes[conversation.id] ?? conversation.mode,
+          messages: outcome
+            ? [...conversation.messages, ...outcome.messages]
+            : conversation.messages,
+          activeActions: outcome
+            ? [...conversation.activeActions, ...outcome.actions]
+            : conversation.activeActions,
+          approval:
+            conversation.approval && status
+              ? { ...conversation.approval, status }
+              : conversation.approval,
+        };
+      }),
+    [conversations, outcomes, decisions, modes],
+  );
+
+  const selected = useMemo(
+    () => merged.find((c) => c.id === selectedId) ?? merged[0],
+    [merged, selectedId],
+  );
 
   const decide = useCallback((id: string, status: ApprovalStatus) => {
     setDecisions((current) => ({ ...current, [id]: status }));
@@ -293,7 +307,7 @@ export function Workspace({
         <>
           <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
             <ConversationNav
-              conversations={conversations}
+              conversations={merged}
               selectedId={selected.id}
               onSelect={setSelectedId}
             />
