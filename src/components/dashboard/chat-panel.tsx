@@ -54,6 +54,8 @@ export function ChatPanel({
   // Follow the conversation. A message that arrives below the fold — the
   // operator's own reply most of all — may as well not have been sent.
   const messageCount = conversation.messages.length;
+  // A photo first shows as a line of text, until it is saved.
+  const photoCount = conversation.messages.filter((message) => message.kind === "image").length;
   useEffect(() => {
     const viewport = panelRef.current?.querySelector(
       '[data-slot="scroll-area-viewport"]',
@@ -66,7 +68,7 @@ export function ChatPanel({
     // dependency because the approval card appearing or clearing changes the
     // padding, and so the distance to the bottom.
     viewport.scrollTop = viewport.scrollHeight;
-  }, [messageCount, conversation.id, pinnedHeight]);
+  }, [messageCount, photoCount, conversation.id, pinnedHeight]);
 
   // The pinned stack overlays the thread, and its height changes with the
   // approval card (present or not, one line of rationale or three). Measure it

@@ -30,16 +30,18 @@ import {
 
 import { cn } from "cn";
 
+import { Photo } from "@/components/photo";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import type {
-  Conversation,
-  DeliveryStatus,
-  Message,
-  ServiceWindow,
+import {
+  photoUrl,
+  type Conversation,
+  type DeliveryStatus,
+  type Message,
+  type ServiceWindow,
 } from "@/lib/conversations/types";
 import { toWav } from "@/lib/wav";
 
@@ -371,6 +373,15 @@ export function Simulator({
                     <BubbleContent>
                       {message.media?.transcription ? (
                         <VoiceText message={message} />
+                      ) : photoUrl(message) ? (
+                        <span className="flex flex-col gap-1.5">
+                          <Photo
+                            src={photoUrl(message)!}
+                            alt={message.media?.caption ?? "Photo"}
+                            className="h-40 w-auto max-w-full rounded-md"
+                          />
+                          {message.media?.caption}
+                        </span>
                       ) : message.kind === "media" ? (
                         <span className="flex items-center gap-1.5">
                           <ImagePlus

@@ -24,6 +24,7 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   "image/heif": "heif",
 };
 
+const DOWNLOAD_TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 30_000;
 
 /** Pauses between attempts. The path is fixed, so uploading twice is harmless. */
@@ -51,6 +52,20 @@ function isImage(message: Message): boolean {
   return message.kind === "media" && baseType(message.media?.mimeType ?? "").startsWith("image/");
 }
 
+function objectUrl(config: StorageConfig, bucket: string, path: string): string {
+  const object = path.split("/").map(encodeURIComponent).join("/");
+  return `${config.url}/storage/v1/object/${bucket}/${object}`;
+}
+
+function authHeaders(config: StorageConfig): Record<string, string> {
+  return {
+    // Both, as Supabase's own client sends them: an sb_secret_ key counts
+    // in `apikey`, a legacy service_role key in `authorization`.
+    apikey: config.secretKey,
+    authorization: `Bearer ${config.secretKey}`,
+  };
+}
+
 /** Throws with the reason when the object could not be stored. */
 async function upload(
   config: StorageConfig,
@@ -58,8 +73,7 @@ async function upload(
   data: ArrayBuffer,
   contentType: string,
 ): Promise<void> {
-  const object = path.split("/").map(encodeURIComponent).join("/");
-  const endpoint = `${config.url}/storage/v1/object/${CHAT_IMAGES_BUCKET}/${object}`;
+  const endpoint = objectUrl(config, CHAT_IMAGES_BUCKET, path);
 
   for (let attempt = 0; ; attempt++) {
     const last = attempt >= RETRY_DELAYS_MS.length;
@@ -67,10 +81,7 @@ async function upload(
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
-          // Both, as Supabase's own client sends them: an sb_secret_ key counts
-          // in `apikey`, a legacy service_role key in `authorization`.
-          apikey: config.secretKey,
-          authorization: `Bearer ${config.secretKey}`,
+          ...authHeaders(config),
           "content-type": contentType,
           "x-upsert": "true",
         },
@@ -136,4 +147,29 @@ export async function saveIfImage(message: Message): Promise<void> {
   } catch (cause) {
     console.error(`[storage] could not record the photo of ${message.id}:`, cause);
   }
+}
+
+/** The saved photo of a message. Undefined when there is none; throws when it cannot be read. */
+export async function loadPhoto(
+  message: Message,
+): Promise<{ body: ReadableStream<Uint8Array>; contentType: string } | undefined> {
+  const stored = message.media?.stored;
+  if (stored?.state !== "saved") return undefined;
+  // The declared type was checked when the photo was saved. Checked again here,
+  // because the browser is told to trust it.
+  const contentType = baseType(message.media?.mimeType ?? "");
+  if (!EXTENSIONS[contentType]) return undefined;
+
+  const config = storageConfig();
+  if (!config) throw new Error("SUPABASE_URL or SUPABASE_SECRET_KEY is not set");
+
+  const response = await fetch(objectUrl(config, stored.bucket, stored.path), {
+    headers: authHeaders(config),
+    cache: "no-store",
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+  });
+  if (!response.ok || !response.body) {
+    throw new Error(`Supabase Storage ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  }
+  return { body: response.body, contentType };
 }

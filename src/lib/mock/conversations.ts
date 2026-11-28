@@ -55,8 +55,6 @@ const nauen: Conversation = {
       author: "tenant",
       url: "/mock/bathroom.png",
       alt: "Bathroom of the Berlin Terrasse apartment, sent by the guest",
-      width: 738,
-      height: 414,
       sentAt: at("16:32"),
     },
     {

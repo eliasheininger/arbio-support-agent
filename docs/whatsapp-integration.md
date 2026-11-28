@@ -157,6 +157,11 @@ The message records the result in `media.stored`: the path, or why there is none
 HEIC, larger than 20 MB). A photo sent as a file counts too. Other files are not
 saved.
 
+The dashboard and the simulator show it through
+`/api/conversations/<conversation_id>/photos/<message id>`, which reads the
+bucket on the server, so the secret key never reaches the browser. Like the
+rest of the API it has no login: do not expose it publicly.
+
 ## Outbound
 
 Everything goes through `sendText()`. It records the message as `pending`
@@ -239,9 +244,8 @@ Whoever ran step 5 last gets them.
 
 ## Not done yet
 
-- **Photos are saved but not shown.** The dashboard prints the caption and the
-  agent reads "the guest sent a photo". Both need a signed URL or the bytes from
-  the bucket.
+- **The agent does not see photos.** It reads "the guest sent a photo" and the
+  caption. It needs the bytes from the bucket.
 - **No templates.** Needed for anything proactive ("your plumber is confirmed
   for 09:00") and for replying after the window closes. Templates need Meta's
   approval, which takes time — worth starting early.

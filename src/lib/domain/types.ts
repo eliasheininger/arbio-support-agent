@@ -42,8 +42,8 @@ export interface ImageMessage extends MessageBase {
   kind: "image";
   url: string;
   alt: string;
-  width: number;
-  height: number;
+  /** What the sender wrote under the photo. */
+  caption?: string;
 }
 
 export type Message = TextMessage | ImageMessage;

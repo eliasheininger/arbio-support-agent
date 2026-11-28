@@ -21,11 +21,12 @@ import type {
   Message as DashboardMessage,
   ResolutionStep,
 } from "@/lib/domain/types";
-import type {
-  Conversation as StoredConversation,
-  DeliveryStatus,
-  Message as StoredMessage,
-  Transcription,
+import {
+  photoUrl,
+  type Conversation as StoredConversation,
+  type DeliveryStatus,
+  type Message as StoredMessage,
+  type Transcription,
 } from "./types";
 
 /** Shown when no booking matches the number. */
@@ -114,6 +115,15 @@ function voiceBody(message: StoredMessage, transcription: Transcription): string
   }
 }
 
+/** Stands in for media that cannot be shown, and says why where that is known. */
+function mediaPlaceholder(media: StoredMessage["media"]): string {
+  const isPhoto = media?.mimeType?.startsWith("image/");
+  const label = media?.filename ?? (isPhoto ? "photo" : "file");
+  return media?.stored?.state === "failed"
+    ? `[${label} could not be saved: ${media.stored.error}]`
+    : `[${label}]`;
+}
+
 function toMessage(message: StoredMessage): DashboardMessage {
   const base = {
     id: message.id,
@@ -128,15 +138,16 @@ function toMessage(message: StoredMessage): DashboardMessage {
     return { ...base, kind: "text", voice: true, body: voiceBody(message, transcription) };
   }
 
-  // Media arrives as a provider id, not a URL — the binary is fetched
-  // separately and nothing does that yet. Show that something was sent
-  // rather than rendering a broken image.
   if (message.kind === "media") {
-    return {
-      ...base,
-      kind: "text",
-      body: message.media?.caption ?? "[photo]",
-    };
+    const caption = message.media?.caption;
+    const url = photoUrl(message);
+    if (url) {
+      return { ...base, kind: "image", url, alt: caption ?? "Photo sent by the guest", caption };
+    }
+    // A photo that is still being saved, could not be, or predates saving; or a
+    // file, which is not saved at all. Say that something was sent.
+    const placeholder = mediaPlaceholder(message.media);
+    return { ...base, kind: "text", body: caption ? `${placeholder} ${caption}` : placeholder };
   }
 
   if (message.kind === "location") {
