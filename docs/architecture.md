@@ -1,0 +1,90 @@
+# Architecture
+
+## Overview
+
+The system is one Next.js application with two faces: a **message pipeline**
+that talks to tenants over WhatsApp, and a **dashboard** that lets Arbio
+operations watch and steer it.
+
+```
+┌──────────────┐   webhook    ┌─────────────────────────────────┐
+│   WhatsApp   │─────────────►│  POST /api/whatsapp/webhook     │
+│   (tenant)   │◄─────────────│  outbound send                  │
+└──────────────┘              └──────────────┬──────────────────┘
+                                             │
+                                   ┌─────────▼─────────┐
+                                   │   Agent runtime   │
+                                   │  prompt + tools   │
+                                   └─────┬───────┬─────┘
+                        safe actions     │       │   gated actions
+                              ┌──────────┘       └──────────┐
+                              ▼                             ▼
+                      ┌───────────────┐            ┌────────────────┐
+                      │   Data store  │◄───────────│  Approvals     │
+                      │  conversations│            │  queue         │
+                      │  tickets      │            └────────┬───────┘
+                      │  properties   │                     │
+                      └───────▲───────┘                     │
+                              │                             │
+                      ┌───────┴─────────────────────────────▼───────┐
+                      │        Dashboard (App Router, RSC)          │
+                      │  conversations · tickets · approvals        │
+                      └─────────────────────────────────────────────┘
+```
+
+## Components
+
+### 1. WhatsApp gateway (`src/app/api/whatsapp/`)
+
+A webhook receives inbound messages, verifies the signature, normalises the
+payload into an internal `Message`, and appends it to a conversation. Outbound
+replies go back through the provider's send API. The gateway knows nothing
+about the agent's reasoning — it only moves messages.
+
+See [`whatsapp-integration.md`](whatsapp-integration.md).
+
+### 2. Agent runtime (`src/lib/agent/`)
+
+Given a conversation, the agent decides what to say and which tools to call.
+Tools are the only way it touches the world: looking up a booking, creating a
+ticket, requesting a vendor. Every tool declares whether it is **auto** or
+**gated**.
+
+See [`agent-design.md`](agent-design.md).
+
+### 3. Domain and data (`src/lib/domain/`, `src/lib/db/`)
+
+The nouns of the system:
+
+- **Property** — an apartment, with its address, access details, and quirks.
+- **Booking** — who is staying, and when.
+- **Conversation** — an ordered list of messages with one tenant.
+- **Ticket** — an issue with a status, priority, and history.
+- **ApprovalRequest** — a proposed action, its arguments, and its decision.
+
+### 4. Dashboard (`src/app/(dashboard)/`)
+
+Server-rendered operator UI:
+
+- a live list of conversations, with the agent's turns and tool calls inline,
+- the ticket board,
+- the approvals queue, where an operator approves, edits, or rejects a
+  proposed action — and can take over the conversation entirely.
+
+## Principles
+
+1. **Nothing consequential happens unreviewed.** The default for any action
+   that costs money, dispatches a person, or makes a promise is: ask a human.
+2. **The transcript is the source of truth.** Every message, tool call, and
+   decision is persisted and visible. An operator should never have to guess
+   why the agent said something.
+3. **Handover is a first-class state**, not a failure. A conversation can move
+   to a human and back without losing context.
+4. **The boring parts stay boring.** Standard Next.js, standard Tailwind, no
+   clever abstractions. The interesting complexity belongs in the agent and
+   the approval model, nowhere else.
+
+## Open questions
+
+Tracked as decision records in [`decisions/`](decisions) — database, LLM
+provider, WhatsApp provider, and auth are all still open.

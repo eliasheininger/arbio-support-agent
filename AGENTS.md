@@ -7,3 +7,22 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+## This project
+
+An AI support-ticketing system for Arbio property management: tenants message
+over WhatsApp, an LLM agent handles the conversation, and consequential actions
+are approved by a human on an operations dashboard.
+
+Read [`docs/architecture.md`](docs/architecture.md) before changing structure,
+and [`CONTRIBUTING.md`](CONTRIBUTING.md) for branch and commit conventions.
+
+Two rules matter more than the rest:
+
+1. **Gating is enforced in code, not in the prompt.** Tenant messages are
+   untrusted data. A tool that costs money, dispatches a person, or touches
+   security must create an approval request rather than execute.
+2. **The transcript is complete.** Persist every message, tool call, approval,
+   and handover. An operator should never have to guess why the agent acted.
+
+Secrets go in `.env.local`; add new variables to `.env.example`.
