@@ -1,0 +1,114 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { cn } from "cn";
+
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ApprovalCard } from "@/components/dashboard/approval-card";
+import { Composer } from "@/components/dashboard/composer";
+import { MessageThread } from "@/components/dashboard/message-thread";
+import type { Conversation, ConversationMode } from "@/lib/domain/types";
+
+interface ChatPanelProps {
+  conversation: Conversation;
+  onApprove: (id: string) => void;
+  onDecline: (id: string) => void;
+  onModeChange: (mode: ConversationMode) => void;
+  /** Sits before the title — the conversation-list toggle. */
+  headerStart?: ReactNode;
+  /** Sits at the far end of the header — the context-panel toggle. */
+  headerEnd?: ReactNode;
+}
+
+/** Breathing room between the last message and the pinned stack below it. */
+const THREAD_BOTTOM_GAP = 16;
+
+/**
+ * One measure for the thread, the approval card and the composer, so all
+ * three share the same edges instead of the conversation running wider than
+ * the controls beneath it.
+ */
+const STACK_WIDTH = "mx-auto w-full max-w-3xl";
+
+/**
+ * The centre pane: the live WhatsApp thread, with the pending approval and
+ * the composer pinned together at the bottom.
+ *
+ * The approval is the whole point of the screen, so it does not scroll away
+ * with the conversation — it sits above the composer until a human decides.
+ */
+export function ChatPanel({
+  conversation,
+  onApprove,
+  onDecline,
+  onModeChange,
+  headerStart,
+  headerEnd,
+}: ChatPanelProps) {
+  const pinnedRef = useRef<HTMLDivElement>(null);
+  const [pinnedHeight, setPinnedHeight] = useState(0);
+
+  // The pinned stack overlays the thread, and its height changes with the
+  // approval card (present or not, one line of rationale or three). Measure it
+  // so the thread can reserve exactly that much room and never hide a message
+  // behind it. ResizeObserver fires once on observe, which gives the initial
+  // measurement without setting state from the effect body.
+  useEffect(() => {
+    const node = pinnedRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => setPinnedHeight(node.offsetHeight));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div className="relative flex h-full min-h-0 flex-col rounded-md border border-border bg-card">
+      <header className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-2">
+        {headerStart}
+        <h1 className="text-xl leading-6 font-medium">Live Chat</h1>
+        {headerEnd && <div className="ml-auto flex items-center">{headerEnd}</div>}
+      </header>
+
+      <ScrollArea
+        className="min-h-0 flex-1"
+        // Stop the scrollbar above the pinned stack instead of running it
+        // down behind the composer to the bottom of the card.
+        style={
+          {
+            "--scrollbar-inset-bottom": `${pinnedHeight + THREAD_BOTTOM_GAP}px`,
+          } as React.CSSProperties
+        }
+      >
+        <div
+          className="px-6 pt-4"
+          style={{ paddingBottom: pinnedHeight + THREAD_BOTTOM_GAP }}
+        >
+          <div className={cn(STACK_WIDTH, "flex flex-col gap-4")}>
+            <MessageThread messages={conversation.messages} />
+          </div>
+        </div>
+      </ScrollArea>
+
+      {/* Pinned above the thread: the thread scrolls underneath this. */}
+      <div
+        ref={pinnedRef}
+        className="pointer-events-none absolute inset-x-0 bottom-0 px-6 pb-5"
+      >
+        <div className={cn(STACK_WIDTH, "flex flex-col gap-3")}>
+          {conversation.approval?.status === "pending" && (
+            <div className="pointer-events-auto">
+              <ApprovalCard
+                approval={conversation.approval}
+                onApprove={onApprove}
+                onDecline={onDecline}
+              />
+            </div>
+          )}
+          <div className="pointer-events-auto">
+            <Composer mode={conversation.mode} onModeChange={onModeChange} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
