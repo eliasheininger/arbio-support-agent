@@ -1,0 +1,131 @@
+/**
+ * Gemini as the agent's model.
+ *
+ * Turns a conversation into Gemini's chat format and asks for the next reply.
+ * No tools yet: the model can only talk. When tools arrive they are declared
+ * here, and the gated ones create approval requests instead of executing
+ * (AGENTS.md, rule 1).
+ */
+
+import { GoogleGenAI, ThinkingLevel, type Content } from "@google/genai";
+
+import type { Conversation, Message } from "@/lib/conversations/types";
+
+import { SYSTEM_PROMPT } from "./prompt";
+
+/** Override with GEMINI_MODEL. A fast model, because tenants wait on it. */
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+
+/**
+ * How much history the model sees. Enough for a support thread; bounded so a
+ * long conversation cannot grow the cost of every turn without limit.
+ */
+const HISTORY_LIMIT = 40;
+
+/**
+ * Upper bound on one model call. A hung request would otherwise leave the
+ * tenant waiting forever; on timeout the caller falls back to the canned
+ * acknowledgement.
+ */
+const REQUEST_TIMEOUT_MS = 30_000;
+
+export function geminiConfigured(): boolean {
+  return Boolean(process.env.GEMINI_API_KEY);
+}
+
+export function geminiModel(): string {
+  return process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+}
+
+let client: GoogleGenAI | undefined;
+
+function getClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
+  client ??= new GoogleGenAI({ apiKey });
+  return client;
+}
+
+/** What the model reads for one message. Media arrives as a description only. */
+function messageText(message: Message): string | undefined {
+  switch (message.kind) {
+    case "text":
+      return message.text;
+    case "media": {
+      const what = message.media?.mimeType?.startsWith("image/") ? "a photo" : "a file";
+      const caption = message.media?.caption;
+      return caption ? `[The guest sent ${what} with the caption: ${caption}]` : `[The guest sent ${what}]`;
+    }
+    case "location": {
+      const place = [message.location?.name, message.location?.address].filter(Boolean).join(", ");
+      return `[The guest shared a location${place ? `: ${place}` : ""}]`;
+    }
+    case "unsupported":
+      return "[The guest sent a message type that cannot be shown here]";
+  }
+}
+
+/**
+ * Maps the transcript onto Gemini's two roles.
+ *
+ * Tenant messages are `user`. Everything Arbio sent (agent, operator, system)
+ * is `model`, because from the tenant's side it is one voice. Outbound messages
+ * that never left (failed sends) are skipped: the tenant never saw them.
+ * Consecutive messages from one side are merged into a single turn.
+ */
+export function toContents(conversation: Conversation): Content[] {
+  const contents: Content[] = [];
+
+  for (const message of conversation.messages.slice(-HISTORY_LIMIT)) {
+    if (message.direction === "outbound" && message.status === "failed") continue;
+    const text = messageText(message);
+    if (!text) continue;
+
+    const role = message.direction === "inbound" ? "user" : "model";
+    const previous = contents.at(-1);
+    if (previous?.role === role) {
+      previous.parts!.push({ text });
+    } else {
+      contents.push({ role, parts: [{ text }] });
+    }
+  }
+
+  // The history must start with the tenant. A window that begins mid-thread on
+  // our side would otherwise open with a model turn.
+  while (contents[0]?.role === "model") contents.shift();
+  return contents;
+}
+
+export interface AgentReply {
+  text: string;
+  model: string;
+}
+
+/** Asks Gemini for the next reply. Throws on API errors or an empty answer. */
+export async function generateReply(conversation: Conversation): Promise<AgentReply> {
+  const contents = toContents(conversation);
+  if (contents.at(-1)?.role !== "user") {
+    throw new Error("nothing to reply to: the last message is not from the tenant");
+  }
+
+  const model = geminiModel();
+  const response = await getClient().models.generateContent({
+    model,
+    contents,
+    config: {
+      systemInstruction: SYSTEM_PROMPT,
+      temperature: 0.4,
+      maxOutputTokens: 1024,
+      // A chat reply needs little reasoning, and the tenant is waiting.
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  });
+
+  const text = response.text?.trim();
+  if (!text) {
+    const reason = response.candidates?.[0]?.finishReason ?? "no candidates";
+    throw new Error(`Gemini returned no text (${reason})`);
+  }
+  return { text, model };
+}

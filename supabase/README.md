@@ -60,3 +60,18 @@ Row-level security is enabled on every table in `public`. A table without
 policies is only reachable with the secret (service-role) key, which stays on
 the server. Add a policy in a migration before any client reads a table with
 the publishable key.
+
+The `complaints` table doubles as the message log: the conversation store
+writes one row per WhatsApp message (inbound and outbound), grouped by
+`conversation_id`, with the classification columns left null until extraction
+fills them in. `category is not null` selects the actual complaints.
+
+Server code that talks Postgres directly uses `DATABASE_URL` (format in
+[`.env.example`](../.env.example)). It connects as `arbio_app`, a login role
+that bypasses RLS like the service role and can read and write the tables in
+`public`. It goes through the session pooler, because the direct `db.*` host
+is IPv6-only. The role's password is not in git. Get it from whoever set it,
+or set a new one with `alter role arbio_app with password '...'`, which breaks
+every `.env` that holds the old one. You can't do that for `postgres`:
+Supabase blocks SQL changes to its built-in roles, so that password can only
+be reset in the dashboard.

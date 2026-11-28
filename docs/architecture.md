@@ -54,6 +54,10 @@ Tools are the only way it touches the world: looking up a booking, creating a
 ticket, requesting a vendor. Every tool declares whether it is **auto** or
 **gated**.
 
+Partly built: Gemini writes the replies from a versioned system prompt
+(`prompt.ts`, `gemini.ts`), with a canned acknowledgement when the model is
+unavailable. No tools yet.
+
 See [`agent-design.md`](agent-design.md).
 
 ### 3. Domain and data (`src/lib/conversations/`, later `src/lib/db/`)
@@ -66,10 +70,13 @@ The nouns of the system:
 - **Ticket** — an issue with a status, priority, and history.
 - **ApprovalRequest** — a proposed action, its arguments, and its decision.
 
-`Conversation` and `Message` live in `src/lib/conversations/`, today backed by
-an in-memory store that is lost on restart. The rest are not built yet. The
-database is still an open decision, so every caller goes through the store's
-functions rather than touching its data.
+`Conversation` and `Message` live in `src/lib/conversations/`. With
+`DATABASE_URL` set, the store saves every message, inbound and outbound, as a
+row in Supabase's `complaints` table; all rows of one conversation share a
+`conversation_id` UUID the app generates on the tenant's first message.
+Without it, an in-memory store stands in and is lost on restart. Every caller
+goes through the store's functions (`store.ts`) rather than touching the data.
+The rest are not built yet.
 
 ### 4. Dashboard (`src/app/(dashboard)/`)
 
@@ -95,7 +102,8 @@ Server-rendered operator UI:
 
 ## Open questions
 
-Tracked as decision records in [`decisions/`](decisions) — the LLM provider
-and auth are still open. Decided so far: the WhatsApp provider, Meta's Cloud
-API (see [`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
-and the database, Supabase (see [`0004`](decisions/0004-supabase-postgres.md)).
+Tracked as decision records in [`decisions/`](decisions) — auth is still
+open. Decided so far: the WhatsApp provider, Meta's Cloud API (see
+[`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
+the database, Supabase (see [`0004`](decisions/0004-supabase-postgres.md)),
+and the LLM provider, Gemini (see [`0005`](decisions/0005-gemini-as-the-llm-provider.md)).
