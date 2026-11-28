@@ -1,3 +1,6 @@
+"use client";
+
+import * as React from "react";
 import {
   CalendarDays,
   Check,
@@ -15,6 +18,8 @@ import {
   StepperSeparator,
   StepperTitle,
 } from "@/components/reui/stepper";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { ActiveAction, Conversation } from "@/lib/domain/types";
@@ -28,7 +33,13 @@ const PANEL =
  * opening another system — which flat, which guest, and how far the ticket
  * has got.
  */
-export function ContextPanel({ conversation }: { conversation: Conversation }) {
+export function ContextPanel({
+  conversation,
+  onCompleteAction,
+}: {
+  conversation: Conversation;
+  onCompleteAction: (actionId: string, update: string) => void;
+}) {
   const { details, resolution, activeActions } = conversation;
 
   // The step in progress is the first one not yet done; once every step is
@@ -49,7 +60,11 @@ export function ContextPanel({ conversation }: { conversation: Conversation }) {
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               {activeActions.map((action) => (
-                <ActionRow key={action.id} action={action} />
+                <ActionRow
+                  key={action.id}
+                  action={action}
+                  onComplete={onCompleteAction}
+                />
               ))}
             </CardContent>
           </Card>
@@ -161,7 +176,14 @@ function DetailRow({
  * moving and leads with what came back, which is the only part an operator
  * still needs once the agent has done its job.
  */
-function ActionRow({ action }: { action: ActiveAction }) {
+function ActionRow({
+  action,
+  onComplete,
+}: {
+  action: ActiveAction;
+  onComplete: (actionId: string, update: string) => void;
+}) {
+  const [outcome, setOutcome] = React.useState("");
   const isRunning = action.status === "in_progress";
   const failed = action.status === "failed";
   const heading = isRunning
@@ -207,6 +229,38 @@ function ActionRow({ action }: { action: ActiveAction }) {
             ? `Started ${timeOf(action.startedAt)}`
             : `${failed ? "Failed" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
         </p>
+
+        {/* Nothing in the system can discover that the plumber said 16:00.
+            Whoever found out records it, the guest is told in those words,
+            and the action stops pulsing. */}
+        {isRunning && (
+          <form
+            className="mt-2 flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const text = outcome.trim();
+              if (!text) return;
+              onComplete(action.id, text);
+              setOutcome("");
+            }}
+          >
+            <Input
+              value={outcome}
+              onChange={(event) => setOutcome(event.target.value)}
+              placeholder="What came back?"
+              aria-label={`Outcome of: ${action.label}`}
+              className="h-7 text-xs"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={outcome.trim().length === 0}
+            >
+              Done
+            </Button>
+          </form>
+        )}
       </div>
       <span className="sr-only">
         {isRunning ? "In progress" : failed ? "Failed" : "Done"}

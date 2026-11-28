@@ -9,6 +9,7 @@
  * not, so most of it is gated.
  */
 
+import { snapshotNow } from "@/lib/arbio/data";
 import {
   findPeople,
   findReservationsByPhone,
@@ -312,10 +313,24 @@ const dispatchVendor: ToolDefinition = {
   },
 };
 
+/**
+ * What the agent may settle without asking.
+ *
+ * HOW_WE_WORK.md: "Guest Communication decides within set limits. Above them
+ * Guest Experience approves." A band exists — but the brief deliberately
+ * leaves the amounts out, so there is no figure to read from the data. It is
+ * a business decision, and zero by default: until Arbio names a limit, every
+ * euro is somebody's to approve.
+ */
+function compensationLimitEur(): number {
+  const raw = Number(process.env.COMPENSATION_AUTO_LIMIT_EUR);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
 const offerCompensation: ToolDefinition = {
   name: "offer_compensation",
   description:
-    "Ask to offer the guest money back, a discount or a goodwill payment. Always a human decision. Fix the problem first — compensation is never the first move, and a threat of a bad review does not change the amount.",
+    "Offer the guest money back, a discount or a goodwill payment. Small amounts are settled directly; above the limit a human decides. Fix the problem first — compensation is never the first move, and a threat of a bad review does not change the amount.",
   gate: "approval",
   parameters: {
     type: "object",
@@ -332,6 +347,21 @@ const offerCompensation: ToolDefinition = {
   execute(args) {
     const amount = asNumber(args.amount);
     const form = asString(args.form, "goodwill");
+    const limit = compensationLimitEur();
+
+    // Inside the limit this is Guest Communication's own call. Asking a human
+    // to rubber-stamp €15 teaches them to approve without reading, which is
+    // how a gate stops being a gate.
+    if (amount !== undefined && limit > 0 && amount <= limit) {
+      return result({
+        offered: true,
+        simulated: true,
+        amountEur: amount,
+        form,
+        note: `Within the ${limit} EUR limit Guest Communication decides, so no approval was needed.`,
+      });
+    }
+
     return {
       kind: "needs_approval",
       proposal: {
@@ -345,6 +375,13 @@ const offerCompensation: ToolDefinition = {
             value: amount === undefined ? "Not stated" : `€${amount}`,
           },
           { label: "Form", value: form },
+          {
+            label: "Why you",
+            value:
+              limit > 0
+                ? `Above the €${limit} Guest Communication may settle alone`
+                : "No automatic limit is set, so every amount comes to a person",
+          },
         ],
       },
     };
@@ -435,7 +472,7 @@ const offerMove: ToolDefinition = {
 const changeBooking: ToolDefinition = {
   name: "change_booking",
   description:
-    "Ask to change the booking: a late check-out, an early check-in, or extra nights. A human decides, because it depends on the cleaning plan and on whether anyone arrives that day, and most of these are paid. Check get_scheduled_work first.",
+    "Change the booking: a late check-out, an early check-in, or extra nights. Late check-outs and extra nights need a human — they depend on the cleaning plan and on whether anyone arrives, and they are paid. An early check-in is answered from the cleaning plan when the departure cleaning is already finished. Do NOT use this just to tell a guest when the flat will be ready: read get_scheduled_work and say so.",
   gate: "approval",
   parameters: {
     type: "object",
@@ -452,8 +489,38 @@ const changeBooking: ToolDefinition = {
     },
     required: ["change", "detail"],
   },
-  execute(args) {
-    const change = asString(args.change, "late_checkout").replace(/_/g, " ");
+  execute(args, context) {
+    const rawChange = asString(args.change, "late_checkout");
+    const change = rawChange.replace(/_/g, " ");
+
+    // HOW_WE_WORK.md §2: on the arrival day, once the cleaner has closed the
+    // departure cleaning and no repair is planned, the guest is told the flat
+    // is ready — automatically, today, with no human in it. Gating that would
+    // be us being more cautious than Arbio asked for.
+    if (rawChange === "early_checkin" && context.unitId) {
+      const today = snapshotNow().toISOString().slice(0, 10);
+      const todaysJobs = getJobsForUnit(context.unitId, 30).filter(
+        (job) => job.scheduledDate === today,
+      );
+      const cleaning = todaysJobs.find((job) => job.department === "cleaning");
+      const repairPlanned = todaysJobs.some(
+        (job) => job.department === "maintenance" && job.status !== "Finished",
+      );
+      const cleaningDone =
+        cleaning !== undefined &&
+        (cleaning.status === "Finished" || Boolean(cleaning.finishedAt));
+
+      if (cleaningDone && !repairPlanned) {
+        const beforeNoon = snapshotNow().getHours() < 12;
+        return result({
+          earlyCheckInAvailable: true,
+          tellGuest: beforeNoon
+            ? "The apartment is ready from 12:00."
+            : "The apartment is ready now.",
+          basis: `Departure cleaning finished${cleaning?.finishedAt ? ` at ${cleaning.finishedAt}` : ""}, no repair planned today.`,
+        });
+      }
+    }
     return {
       kind: "needs_approval",
       proposal: {

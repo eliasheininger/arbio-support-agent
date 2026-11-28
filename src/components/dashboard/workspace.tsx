@@ -285,6 +285,22 @@ export function Workspace({
     [decide],
   );
 
+  /**
+   * Record how an approved action turned out.
+   *
+   * The server relays the text to the guest and settles the action; the next
+   * poll brings both back. Nothing else can know a plumber said 16:00.
+   */
+  const completeAction = useCallback((actionId: string, update: string) => {
+    void fetch("/api/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actionId, update }),
+    }).catch((cause) => {
+      console.error("[dashboard] recording the outcome failed", cause);
+    });
+  }, []);
+
   const setMessageStatus = useCallback(
     (
       conversationId: string,
@@ -430,7 +446,10 @@ export function Workspace({
         <>
           <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
           <ResizablePanel defaultSize="24%" minSize="18%" maxSize="36%">
-            <ContextPanel conversation={selected} />
+            <ContextPanel
+              conversation={selected}
+              onCompleteAction={completeAction}
+            />
           </ResizablePanel>
         </>
       )}

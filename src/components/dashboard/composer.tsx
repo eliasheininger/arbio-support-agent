@@ -50,15 +50,16 @@ export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
       }}
     >
       <InputGroup
-        // bg-muted is the same grey as the selected row in the conversation
-        // list, so the composer reads as part of the same surface. It is
-        // opaque because the thread scrolls underneath it.
+        // The grey of the selected row in the conversation list, so the
+        // composer reads as part of the same surface, but translucent and
+        // blurred: the thread scrolls underneath and should stay visible.
+        // No border — the fill alone separates it from the thread.
         //
         // InputGroup dims and greys itself when it contains a disabled
         // element — meant for a disabled control, but the disabled send
         // button triggers it and washes out the whole composer. The input
         // itself is never disabled, so opt out.
-        className="rounded-lg bg-muted has-disabled:bg-muted has-disabled:opacity-100 dark:bg-muted dark:has-disabled:bg-muted"
+        className="rounded-lg border-0 bg-muted/75 backdrop-blur-md has-disabled:bg-muted/75 has-disabled:opacity-100 dark:bg-muted/75 dark:has-disabled:bg-muted/75"
       >
         <InputGroupTextarea
           value={draft}

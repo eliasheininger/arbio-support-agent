@@ -196,6 +196,14 @@ function labelFor(
   }
 }
 
+export function findAction(id: string): StoredAction | undefined {
+  for (const state of store().byConversation.values()) {
+    const match = state.actions.find((action) => action.id === id);
+    if (match) return match;
+  }
+  return undefined;
+}
+
 export function completeAction(
   id: string,
   update: string,
