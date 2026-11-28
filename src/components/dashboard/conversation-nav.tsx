@@ -1,11 +1,31 @@
-import { CircleAlert, CircleCheck, CircleDot } from "lucide-react";
+"use client";
+
+import {
+  Bot,
+  CircleAlert,
+  CircleCheck,
+  CircleDot,
+  Copy,
+  MessageSquare,
+  MoreHorizontal,
+  RotateCcw,
+  UserRound,
+} from "lucide-react";
 import { cn } from "cn";
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 import {
   CONVERSATION_SECTIONS,
   type Conversation,
+  type ConversationMode,
   type ConversationStatus,
 } from "@/lib/domain/types";
 
@@ -24,6 +44,115 @@ interface ConversationNavProps {
   conversations: Conversation[];
   selectedId: string;
   onSelect: (id: string) => void;
+  /** Row-menu actions. Each one acts on the row, not on the open thread. */
+  onCloseTicket: (conversation: Conversation) => void;
+  onReopenTicket: (conversation: Conversation) => void;
+  onModeChange: (conversation: Conversation, mode: ConversationMode) => void;
+}
+
+/**
+ * The per-row menu.
+ *
+ * Kept out of the row button, because a menu inside a button is not a thing
+ * the keyboard or the accessibility tree can make sense of. It sits beside
+ * it and only appears on hover, on keyboard focus, or while it is open —
+ * fourteen permanent "..." buttons would be louder than the list itself.
+ */
+function RowMenu({
+  conversation,
+  onCloseTicket,
+  onReopenTicket,
+  onModeChange,
+}: {
+  conversation: Conversation;
+  onCloseTicket: (conversation: Conversation) => void;
+  onReopenTicket: (conversation: Conversation) => void;
+  onModeChange: (conversation: Conversation, mode: ConversationMode) => void;
+}) {
+  const closed = conversation.status === "closed";
+  const manual = conversation.mode === "manual";
+  // Closing is refused while a person still owes the case something, so the
+  // item says so up front rather than letting the click fail.
+  const blocked =
+    conversation.approval?.status === "pending" ||
+    conversation.activeActions.some((a) => a.status === "in_progress");
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            aria-label={`Actions for ${conversation.title}`}
+            onClick={(event) => event.stopPropagation()}
+            className={cn(
+              "absolute top-1/2 right-1 flex size-6 -translate-y-1/2 items-center justify-center rounded-md",
+              "text-muted-foreground transition-colors hover:bg-black/5 hover:text-foreground",
+              "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 data-popup-open:opacity-100",
+              "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            )}
+          />
+        }
+      >
+        <MoreHorizontal className="size-4" />
+      </DropdownMenuTrigger>
+
+      <DropdownMenuContent>
+        <DropdownMenuItem
+          onClick={() => onModeChange(conversation, manual ? "auto" : "manual")}
+        >
+          {manual ? <Bot /> : <UserRound />}
+          {manual ? "Hand back to agent" : "Take over"}
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator />
+
+        {closed ? (
+          <DropdownMenuItem onClick={() => onReopenTicket(conversation)}>
+            <RotateCcw />
+            Reopen ticket
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem
+            disabled={blocked}
+            onClick={() => onCloseTicket(conversation)}
+          >
+            <CircleCheck />
+            {blocked ? "Close ticket (work open)" : "Close ticket"}
+          </DropdownMenuItem>
+        )}
+
+        <DropdownMenuSeparator />
+
+        <DropdownMenuItem
+          disabled={!conversation.waId}
+          onClick={() => {
+            if (conversation.waId) {
+              void navigator.clipboard?.writeText(conversation.waId);
+            }
+          }}
+        >
+          <Copy />
+          Copy number
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!conversation.waId}
+          onClick={() => {
+            if (conversation.waId) {
+              window.open(
+                `https://wa.me/${conversation.waId}`,
+                "_blank",
+                "noopener,noreferrer",
+              );
+            }
+          }}
+        >
+          <MessageSquare />
+          Open in WhatsApp
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 /**
@@ -34,12 +163,20 @@ export function ConversationNav({
   conversations,
   selectedId,
   onSelect,
+  onCloseTicket,
+  onReopenTicket,
+  onModeChange,
 }: ConversationNavProps) {
   return (
     <ScrollArea className="h-full">
       <nav
         aria-label="Conversations"
-        className="flex flex-col gap-6 py-5 pr-3 pl-[21px]"
+        // pt-[39px] puts the first section heading on the same line as the
+        // conversation title in the centre pane, rather than 19px above it.
+        // That pane starts 20px down (the shell's py-5), then 1px of card
+        // border and 16px of header padding, and its title sits 2px lower
+        // again because the 28px pane toggle beside it is the taller child.
+        className="flex flex-col gap-6 pt-[39px] pr-3 pb-5 pl-[21px]"
       >
         {CONVERSATION_SECTIONS.map((section) => {
           const items = conversations.filter(
@@ -52,7 +189,20 @@ export function ConversationNav({
               <h2 className="flex items-center gap-1.5 px-2 text-sm leading-6 font-medium text-label">
                 {(() => {
                   const Icon = SECTION_ICON[section.status];
-                  return <Icon aria-hidden className="size-3.5 shrink-0" />;
+                  return (
+                    <Icon
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        // Only this bucket is coloured: an orange mark means
+                        // somebody has to do something. Ongoing and Closed
+                        // stay grey so the one that matters stands out.
+                        section.status === "needs_attention" &&
+                          "text-attention",
+                        section.status === "ongoing" && "text-ongoing",
+                      )}
+                    />
+                  );
                 })()}
                 {/* Clipped, not wrapped: a two-line "Need Attention" pushes
                     the rows below it out of step with the other sections and
@@ -70,7 +220,10 @@ export function ConversationNav({
                     (action) => action.status === "in_progress",
                   );
                   return (
-                    <li key={conversation.id}>
+                    <li
+                      key={conversation.id}
+                      className="group/row relative"
+                    >
                       <button
                         type="button"
                         onClick={() => onSelect(conversation.id)}
@@ -84,7 +237,10 @@ export function ConversationNav({
                         <span className="truncate">{conversation.title}</span>
                         {(conversation.unread || running) && (
                           <span
-                            className="relative flex size-2 shrink-0"
+                            // The dot and the menu button want the same
+                            // corner, so the dot gives way on hover rather
+                            // than the two of them sharing the space.
+                            className="relative flex size-2 shrink-0 transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
                             aria-label={
                               running ? "Action in progress" : "Unread messages"
                             }
@@ -96,6 +252,12 @@ export function ConversationNav({
                           </span>
                         )}
                       </button>
+                      <RowMenu
+                        conversation={conversation}
+                        onCloseTicket={onCloseTicket}
+                        onReopenTicket={onReopenTicket}
+                        onModeChange={onModeChange}
+                      />
                     </li>
                   );
                 })}

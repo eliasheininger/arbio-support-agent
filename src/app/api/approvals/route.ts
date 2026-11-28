@@ -13,6 +13,7 @@ import type { NextRequest } from "next/server";
 import {
   completeAction,
   decideApproval,
+  ensureStateLoaded,
   findApproval,
 } from "@/lib/agent/state";
 import { snapshotNow } from "@/lib/arbio/data";
@@ -35,6 +36,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   } catch {
     return Response.json({ error: "expected a JSON body" }, { status: 400 });
   }
+
+  await ensureStateLoaded();
 
   const approvalId = typeof body.approvalId === "string" ? body.approvalId : "";
   const decision = body.decision === "declined" ? "declined" : "approved";

@@ -41,3 +41,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# agent worktrees — full checkouts, never part of a commit
+.claude/worktrees/

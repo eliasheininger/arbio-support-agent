@@ -21,7 +21,12 @@ import {
 } from "@/lib/arbio/queries";
 
 import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
-import { closeCase } from "../state";
+import {
+  closeCase,
+  getMode,
+  recordHandover,
+  suggestClose,
+} from "../state";
 import {
   asNumber,
   asString,
@@ -318,12 +323,28 @@ const escalate: ToolDefinition = {
     },
     required: ["reason", "urgency"],
   },
-  execute(args) {
+  execute(args, context) {
+    const urgency = asString(args.urgency, "high");
+    const channel = asString(args.channel);
+
+    // Write it down and take the conversation off the agent. The note below
+    // used to be the whole of it — a sentence telling the model a human was
+    // in charge, while the mode stayed on auto and the agent answered the
+    // next message anyway. Saying so does not make it so; this does.
+    const handover = recordHandover({
+      conversationId: context.conversationId,
+      reason: asString(args.reason),
+      urgency: (["urgent", "high", "medium", "low"].includes(urgency)
+        ? urgency
+        : "high") as "urgent" | "high" | "medium" | "low",
+      channel: channel === "phone" || channel === "email" ? channel : undefined,
+    });
+
     return result({
       escalated: true,
-      reason: asString(args.reason),
-      urgency: asString(args.urgency, "high"),
-      note: "A human has the conversation now. Do not keep answering.",
+      reason: handover.reason,
+      urgency: handover.urgency,
+      note: "A colleague now has this conversation and you can no longer reply to it. Finish this message — tell the guest a colleague is taking over, and anything they must do for their own safety — then stop.",
     });
   },
 };
@@ -344,10 +365,33 @@ const closeTheCase: ToolDefinition = {
     required: ["reason"],
   },
   execute(args, context) {
+    const reason = asString(args.reason);
+
+    // In manual mode this is a proposal, not an act. A person is answering
+    // the guest, and ending their case under them is exactly the kind of
+    // consequential move AGENTS.md puts behind a human — so the judgement
+    // still gets made and recorded, and the dashboard asks the operator.
+    if (getMode(context.conversationId) === "manual") {
+      const asked = suggestClose(context.conversationId, reason);
+      return result(
+        asked.suggested
+          ? {
+              closed: false,
+              asked: true,
+              note: "A colleague has this conversation. They have been asked whether to close it. Do not tell the guest it is closed.",
+            }
+          : {
+              closed: false,
+              why: asked.reason,
+              note: "Finish that first, then close.",
+            },
+      );
+    }
+
     const outcome = closeCase(context.conversationId);
     return result(
       outcome.closed
-        ? { closed: true, reason: asString(args.reason) }
+        ? { closed: true, reason }
         : {
             closed: false,
             why: outcome.reason,

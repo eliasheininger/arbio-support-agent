@@ -8,7 +8,7 @@
 
 import { connection } from "next/server";
 
-import { getAgentState } from "@/lib/agent/state";
+import { ensureStateLoaded, getAgentState } from "@/lib/agent/state";
 import { findReservationsByPhone, getUnit } from "@/lib/arbio/queries";
 import { listConversations } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
@@ -35,6 +35,9 @@ export async function GET(): Promise<Response> {
   // (memory or Postgres) is invisible to Next, so say so explicitly — without
   // this the route is built once and serves a frozen, empty transcript.
   await connection();
+  // Case state lives in memory and is filled from Postgres on first use. A
+  // cold process that skipped this would serve every ticket as open.
+  await ensureStateLoaded();
 
   const config = resolveConfig();
   const conversations = (await listConversations()).map((conversation) => ({
