@@ -27,6 +27,55 @@ function isRetryable(httpStatus: number, code?: number): boolean {
   return code === 130429 || code === 131056 || code === 133016;
 }
 
+/** Pauses between attempts when Meta cannot be reached. */
+const RETRY_DELAYS_MS = [500, 2_000, 5_000];
+
+interface NetworkCause {
+  code?: string;
+  syscall?: string;
+  message?: string;
+  /** One entry per address tried, when a host has several. */
+  errors?: NetworkCause[];
+}
+
+/** `fetch` says only "fetch failed"; the reason is in its cause. */
+function networkCause(error: unknown): NetworkCause {
+  return ((error as { cause?: unknown } | undefined)?.cause ?? {}) as NetworkCause;
+}
+
+/**
+ * Whether a send failed before a connection existed. Only then is trying again
+ * safe: if the connection broke later, Meta may have accepted the message, and
+ * a retry would deliver it twice.
+ */
+function neverConnected(error: unknown): boolean {
+  const cause = networkCause(error);
+  if (cause.code === "UND_ERR_CONNECT_TIMEOUT") return true;
+  return (cause.errors?.length ? cause.errors : [cause]).every(
+    (part) => part.syscall === "connect" || part.syscall === "getaddrinfo",
+  );
+}
+
+function describeNetworkError(error: unknown): string {
+  const cause = networkCause(error);
+  const parts = cause.errors?.length ? cause.errors : [cause];
+  const reason = parts.map((part) => part.message || part.code).filter(Boolean).join("; ");
+  return [String(error), cause.code, reason].filter(Boolean).join(": ");
+}
+
+/** `fetch`, trying again while no connection to Meta can be made. */
+async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (attempt >= RETRY_DELAYS_MS.length || !neverConnected(error)) throw error;
+      console.warn(`[whatsapp:cloud] send attempt ${attempt + 1}: ${describeNetworkError(error)}`);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 /**
  * Tenants who hide their number behind a username are known only by a
  * business-scoped user id ("DE.1349…"). Meta takes those in `recipient`.
@@ -62,7 +111,7 @@ export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport 
 
       let response: Response;
       try {
-        response = await fetch(endpoint, {
+        response = await fetchWithRetry(endpoint, {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -75,7 +124,7 @@ export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport 
       } catch (cause) {
         return {
           ok: false,
-          error: `network error reaching the Cloud API: ${String(cause)}`,
+          error: `network error reaching the Cloud API: ${describeNetworkError(cause)}`,
           retryable: true,
         };
       }
