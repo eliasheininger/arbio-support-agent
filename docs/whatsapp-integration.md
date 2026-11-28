@@ -42,7 +42,7 @@ What it gives you:
 | --- | --- |
 | Send a message | the full inbound path, then the agent turn |
 | Record a voice message | download, transcription, and the agent turn that waits for it |
-| Send a photo | media normalisation, where the binary is not fetched yet |
+| Send a photo | download and saving to the `chat-images` bucket |
 | **Replay last message** | idempotency — the duplicate must be ignored, not answered twice |
 | `delivered` / `read` / `failed` | status webhooks, including out-of-order arrival |
 | **Reset store** | clears the transcript, unless the database is shared |
@@ -145,6 +145,23 @@ Without `GRADIUM_API_KEY` every voice message fails that way. In the simulator,
 the microphone button records one; it takes the same path, with the recording
 held in memory instead of at Meta.
 
+### Photos
+
+WhatsApp keeps an inbound file for seven days. So in `after()`, next to the
+agent's turn, every photo is downloaded and copied into the private Supabase
+bucket `chat-images` (`src/lib/storage/chat-images.ts`), as
+`<conversation_id>/<message id>.<ext>`.
+
+The message records the result in `media.stored`: the path, or why there is none
+(no `SUPABASE_SECRET_KEY`, expired token, a format other than JPEG, PNG, WebP or
+HEIC, larger than 20 MB). A photo sent as a file counts too. Other files are not
+saved.
+
+The dashboard and the simulator show it through
+`/api/conversations/<conversation_id>/photos/<message id>`, which reads the
+bucket on the server, so the secret key never reaches the browser. Like the
+rest of the API it has no login: do not expose it publicly.
+
 ## Outbound
 
 Everything goes through `sendText()`. It records the message as `pending`
@@ -227,9 +244,8 @@ Whoever ran step 5 last gets them.
 
 ## Not done yet
 
-- **Photos are not downloaded.** An inbound photo records its media id, not the
-  binary. It can be fetched like a voice message, but there is nowhere to put
-  the bytes yet.
+- **The agent does not see photos.** It reads "the guest sent a photo" and the
+  caption. It needs the bytes from the bucket.
 - **No templates.** Needed for anything proactive ("your plumber is confirmed
   for 09:00") and for replying after the window closes. Templates need Meta's
   approval, which takes time — worth starting early.

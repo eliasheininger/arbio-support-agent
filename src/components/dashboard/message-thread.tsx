@@ -1,7 +1,7 @@
 import { Mic } from "lucide-react";
-import Image from "next/image";
 import { cn } from "cn";
 
+import { Photo } from "@/components/photo";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import {
   Message as MessageRow,
@@ -49,16 +49,26 @@ export function MessageThread({ messages }: { messages: Message[] }) {
                   </BubbleContent>
                 </Bubble>
               ) : (
-                <Image
-                  src={message.url}
-                  alt={message.alt}
-                  width={message.width}
-                  height={message.height}
-                  className={cn(
-                    "h-auto w-full max-w-[402px] rounded-md object-cover",
-                    align === "end" && "self-end",
+                <>
+                  <Photo
+                    src={message.url}
+                    alt={message.alt}
+                    className={cn(
+                      "h-64 w-auto max-w-full rounded-md",
+                      align === "end" ? "self-end" : "self-start",
+                    )}
+                  />
+                  {message.caption && (
+                    <Bubble
+                      align={align}
+                      variant={message.author === "tenant" ? "muted" : "agent"}
+                    >
+                      <BubbleContent className="rounded-md px-3 py-2.5">
+                        {message.caption}
+                      </BubbleContent>
+                    </Bubble>
                   )}
-                />
+                </>
               )}
               <MessageFooter className="px-0 text-[10px] font-normal text-timestamp">
                 {message.status === "failed" ? (

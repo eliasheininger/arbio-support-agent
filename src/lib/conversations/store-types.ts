@@ -10,6 +10,7 @@ import type {
   MessageAuthor,
   MessageKind,
   MessageMedia,
+  StoredFile,
   Transcription,
 } from "./types";
 
@@ -57,6 +58,9 @@ export interface ConversationStore {
 
   /** Stores how transcribing a voice message went, and its text if it worked. */
   setTranscription(messageId: string, transcription: Transcription, text?: string): Promise<void>;
+
+  /** Stores where the photo of a message was saved, or why it was not. */
+  setStoredFile(messageId: string, stored: StoredFile): Promise<void>;
 
   /** Drops every message. Refused for any database but the local stack. */
   reset(): Promise<void>;

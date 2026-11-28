@@ -32,6 +32,17 @@ export interface Transcription {
   error?: string;
 }
 
+/** Our own copy of a file a tenant sent, or why there is none. */
+export type StoredFile =
+  | { state: "saved"; bucket: string; path: string }
+  | { state: "failed"; error: string };
+
+/** Where the browser loads a saved photo from. Undefined when there is none. */
+export function photoUrl(message: Message): string | undefined {
+  if (message.media?.stored?.state !== "saved") return undefined;
+  return `/api/conversations/${message.conversationId}/photos/${message.id}`;
+}
+
 export interface MessageMedia {
   /** Provider media id; the binary is fetched separately. */
   providerId: string;
@@ -40,6 +51,8 @@ export interface MessageMedia {
   filename?: string;
   /** Set for audio only. */
   transcription?: Transcription;
+  /** Set for photos only, once saving one has ended. See storage/chat-images.ts. */
+  stored?: StoredFile;
 }
 
 export interface Message {

@@ -29,6 +29,7 @@ import {
 } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { transcribeIfVoice } from "@/lib/speech/transcribe";
+import { saveIfImage } from "@/lib/storage/chat-images";
 import { resolveConfig } from "@/lib/whatsapp";
 import { isWebhookPayload, normalizePayload } from "@/lib/whatsapp/normalize";
 import { SIGNATURE_HEADER, resolveVerificationChallenge, verifySignature } from "@/lib/whatsapp/signature";
@@ -114,6 +115,9 @@ export async function POST(request: NextRequest): Promise<Response> {
   // 6. Agent turns run after the response. Scheduled before returning, executed
   //    after — an LLM call must never sit between Meta and its 200.
   if (fresh.length > 0) {
+    // On its own, so a slow upload does not hold up the reply.
+    after(() => Promise.all(fresh.map(({ message }) => saveIfImage(message))));
+
     after(async () => {
       // Before the agent, and also when it is off: operators read them too. All
       // at once, because a turn waits for the other voice messages in its
