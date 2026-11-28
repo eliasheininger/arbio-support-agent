@@ -50,7 +50,7 @@ const STEP_MARKER = cn(
 );
 
 const STEP_LABEL = cn(
-  "text-left text-sm leading-5 font-normal text-muted-foreground",
+  "truncate text-left text-sm leading-5 font-normal text-muted-foreground",
   "data-[state=active]:text-foreground",
 );
 
@@ -97,7 +97,7 @@ export function ContextPanel({
         {yourTasks.length > 0 && (
           <Card className={cn(PANEL)}>
             <CardHeader>
-              <CardTitle className="text-sm leading-6 font-medium text-label">
+              <CardTitle className="truncate text-sm leading-6 font-medium text-label">
                 Needs you
               </CardTitle>
             </CardHeader>
@@ -117,7 +117,7 @@ export function ContextPanel({
         {agentWork.length > 0 && (
           <Card className={cn(PANEL)}>
             <CardHeader>
-              <CardTitle className="text-sm leading-6 font-medium text-label">
+              <CardTitle className="truncate text-sm leading-6 font-medium text-label">
                 Tasks
               </CardTitle>
             </CardHeader>
@@ -136,7 +136,7 @@ export function ContextPanel({
 
         <Card className={cn(PANEL)}>
           <CardHeader>
-            <CardTitle className="text-sm leading-6 font-medium text-label">
+            <CardTitle className="truncate text-sm leading-6 font-medium text-label">
               Details
             </CardTitle>
           </CardHeader>
@@ -157,7 +157,7 @@ export function ContextPanel({
 
         <Card className={cn(PANEL)}>
           <CardHeader>
-            <CardTitle className="text-sm leading-6 font-medium text-label">
+            <CardTitle className="truncate text-sm leading-6 font-medium text-label">
               Resolution Progress
             </CardTitle>
           </CardHeader>
@@ -186,7 +186,7 @@ export function ContextPanel({
                     >
                       {/* Read-only: no StepperTrigger, so the ticket drives
                           the state rather than a click. */}
-                      <div className="flex items-start gap-2.5 py-1">
+                      <div className="flex w-full min-w-0 items-start gap-2.5 py-1">
                         <StepperIndicator className={STEP_MARKER} />
                         <StepperTitle className={STEP_LABEL}>
                           {step.label}

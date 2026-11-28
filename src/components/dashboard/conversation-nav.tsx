@@ -54,7 +54,12 @@ export function ConversationNav({
                   const Icon = SECTION_ICON[section.status];
                   return <Icon aria-hidden className="size-3.5 shrink-0" />;
                 })()}
-                {section.label}
+                {/* Clipped, not wrapped: a two-line "Need Attention" pushes
+                    the rows below it out of step with the other sections and
+                    turns a scannable list into a ragged one. The icon stays
+                    whole, so the bucket is still readable once the words
+                    are not. */}
+                <span className="truncate">{section.label}</span>
               </h2>
               <ul className="mt-[11px] flex flex-col">
                 {items.map((conversation) => {
