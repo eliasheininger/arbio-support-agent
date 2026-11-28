@@ -42,6 +42,25 @@ const PANES_STORAGE_KEY = "arbio:dashboard:panes";
 const LIVE_POLL_MS = 2000;
 
 /**
+ * Has the gateway echoed this message back to us?
+ *
+ * An operator's message is shown immediately so the thread feels responsive,
+ * and the same message then returns from the store on the next poll. Without
+ * this the two sit side by side and every manual reply looks like it was sent
+ * twice. Matched on author and text, because the store mints its own id and
+ * cannot know the one we invented.
+ */
+function alreadyStored(local: Message, stored: Message[]): boolean {
+  if (local.kind !== "text") return false;
+  return stored.some(
+    (candidate) =>
+      candidate.kind === "text" &&
+      candidate.author === local.author &&
+      candidate.body === local.body,
+  );
+}
+
+/**
  * The conversations the gateway has actually recorded.
  *
  * Polled rather than streamed: at this scale an interval is far less
@@ -237,7 +256,12 @@ export function Workspace({
           ...conversation,
           mode: modes[conversation.id] ?? conversation.mode,
           messages: outcome
-            ? [...conversation.messages, ...outcome.messages]
+            ? [
+                ...conversation.messages,
+                ...outcome.messages.filter(
+                  (local) => !alreadyStored(local, conversation.messages),
+                ),
+              ]
             : conversation.messages,
           activeActions: outcome
             ? [...conversation.activeActions, ...outcome.actions]

@@ -75,6 +75,37 @@ export interface StoredAction {
   completedAt?: string;
 }
 
+/**
+ * The milestones a case passes through, from HOW_WE_WORK.md: find out what is
+ * wrong, tell the guest, get someone out, confirm the fix, tell the guest
+ * again, close. Stored as timestamps rather than booleans so the panel can
+ * say when, and so "done" can never be set twice to a different answer.
+ *
+ * "A case is done only when the fix is confirmed and the guest has been
+ * told" — which is why closing is its own milestone and not a side effect of
+ * the repair.
+ */
+export type ProgressKey =
+  | "investigated"
+  | "tenant_contacted"
+  | "vendor_dispatched"
+  | "repair_confirmed"
+  | "followed_up"
+  | "closed";
+
+export type CaseProgress = Partial<Record<ProgressKey, string>>;
+
+/** Something that happened to the case from outside the conversation. */
+export interface CaseEvent {
+  id: string;
+  at: string;
+  /** `vendor`, `device`, `repair`, `note`. */
+  type: string;
+  summary: string;
+  /** Who reported it: "Haustechnik Kowalczyk", "System". */
+  source?: string;
+}
+
 export interface AgentState {
   approvals: StoredApproval[];
   actions: StoredAction[];
@@ -84,6 +115,10 @@ export interface AgentState {
    */
   needsAttention: boolean;
   attentionReason?: string;
+  events: CaseEvent[];
+  progress: CaseProgress;
+  /** Set once the case is finished. Moves it to Closed in the dashboard. */
+  closedAt?: string;
 }
 
 interface Store {
@@ -103,7 +138,13 @@ function stateFor(conversationId: string): AgentState {
   const { byConversation } = store();
   let state = byConversation.get(conversationId);
   if (!state) {
-    state = { approvals: [], actions: [], needsAttention: false };
+    state = {
+      approvals: [],
+      actions: [],
+      needsAttention: false,
+      events: [],
+      progress: {},
+    };
     byConversation.set(conversationId, state);
   }
   return state;
@@ -112,7 +153,15 @@ function stateFor(conversationId: string): AgentState {
 /** Read-only view. Returns an empty state rather than undefined. */
 export function getAgentState(conversationId: string): AgentState {
   const existing = store().byConversation.get(conversationId);
-  return existing ?? { approvals: [], actions: [], needsAttention: false };
+  return (
+    existing ?? {
+      approvals: [],
+      actions: [],
+      needsAttention: false,
+      events: [],
+      progress: {},
+    }
+  );
 }
 
 export function createApproval(input: {
@@ -341,6 +390,49 @@ export function flagForAttention(conversationId: string, reason: string): void {
   const state = stateFor(conversationId);
   state.needsAttention = true;
   state.attentionReason = reason;
+}
+
+/** First write wins: a milestone records when it happened, not how often. */
+export function markProgress(conversationId: string, key: ProgressKey): void {
+  const state = stateFor(conversationId);
+  state.progress[key] ??= new Date().toISOString();
+}
+
+export function recordEvent(
+  conversationId: string,
+  event: { type: string; summary: string; source?: string },
+): CaseEvent {
+  const state = stateFor(conversationId);
+  const entry: CaseEvent = {
+    ...event,
+    id: randomUUID(),
+    at: new Date().toISOString(),
+  };
+  state.events.push(entry);
+  return entry;
+}
+
+/**
+ * Close the case.
+ *
+ * Refused while a person still owes something, because a closed case with an
+ * uncalled plumber on it is how a guest ends up forgotten.
+ */
+export function closeCase(
+  conversationId: string,
+): { closed: true } | { closed: false; reason: string } {
+  const state = stateFor(conversationId);
+  if (state.approvals.some((a) => a.status === "pending")) {
+    return { closed: false, reason: "an approval is still waiting" };
+  }
+  if (state.actions.some((a) => a.status === "in_progress")) {
+    return { closed: false, reason: "an action is still open" };
+  }
+  state.closedAt = new Date().toISOString();
+  state.progress.closed ??= state.closedAt;
+  state.needsAttention = false;
+  state.attentionReason = undefined;
+  return { closed: true };
 }
 
 export function clearAgentState(): void {

@@ -13,7 +13,7 @@
 
 import type { NextRequest } from "next/server";
 
-import { completeAction, findAction } from "@/lib/agent/state";
+import { completeAction, findAction, markProgress } from "@/lib/agent/state";
 import { getConversation } from "@/lib/conversations/store";
 import { sendText } from "@/lib/whatsapp";
 
@@ -58,6 +58,10 @@ export async function POST(request: NextRequest): Promise<Response> {
   const action = completeAction(actionId, update, status);
   if (!action) {
     return Response.json({ error: "could not complete" }, { status: 409 });
+  }
+
+  if (action.action === "dispatch_vendor" && status === "done") {
+    markProgress(action.conversationId, "vendor_dispatched");
   }
 
   const conversation = await getConversation(action.conversationId);

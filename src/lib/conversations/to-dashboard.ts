@@ -12,7 +12,7 @@
  * sites to unpick.
  */
 
-import type { AgentState } from "@/lib/agent/state";
+import type { AgentState, ProgressKey } from "@/lib/agent/state";
 import { localTimestamp } from "@/lib/time";
 import type {
   ActiveAction,
@@ -27,24 +27,56 @@ import type {
   Message as StoredMessage,
 } from "./types";
 
-/** Shown until a property and booking lookup exists. */
+/** Shown when no booking matches the number. */
 const UNKNOWN = "Not linked yet";
 
-/** The checklist every ticket starts with. Nothing drives these yet. */
-const RESOLUTION_STEPS = [
-  "Investigate Issue",
-  "Contact Tenant",
-  "Dispatch Vendor",
-  "Confirm Repair",
-  "Follow Up With Guest",
-  "Close Ticket",
+/** "27 Nov – 01 Dec", from the dataset's ISO dates. */
+function formatStay(booking: ResolvedBooking | null | undefined) {
+  if (!booking?.arrivalDate || !booking.departureDate) return undefined;
+  const day = (iso: string) => {
+    const [, month, date] = iso.split("-");
+    const months = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    return `${date} ${months[Number(month) - 1] ?? month}`;
+  };
+  return `${day(booking.arrivalDate)} – ${day(booking.departureDate)}`;
+}
+
+/**
+ * The checklist, driven by what has actually happened.
+ *
+ * Each step maps to a milestone the system records for itself — a tool that
+ * ran, a message that went out, an event that arrived — rather than to
+ * anything the agent claims. A step is ticked because the work happened, not
+ * because the model said it did.
+ */
+const RESOLUTION_STEPS: { label: string; key: ProgressKey }[] = [
+  { label: "Investigate Issue", key: "investigated" },
+  { label: "Contact Tenant", key: "tenant_contacted" },
+  { label: "Dispatch Vendor", key: "vendor_dispatched" },
+  { label: "Confirm Repair", key: "repair_confirmed" },
+  { label: "Follow Up With Guest", key: "followed_up" },
+  { label: "Close Ticket", key: "closed" },
 ];
 
-function resolutionSteps(): ResolutionStep[] {
-  return RESOLUTION_STEPS.map((label) => ({
-    id: label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+function resolutionSteps(agent: AgentState | undefined): ResolutionStep[] {
+  const progress = agent?.progress ?? {};
+  return RESOLUTION_STEPS.map(({ label, key }) => ({
+    id: key,
     label,
-    done: false,
+    done: Boolean(progress[key]),
   }));
 }
 
@@ -102,8 +134,18 @@ function toMessage(message: StoredMessage): DashboardMessage {
 }
 
 /** The transcript route attaches what the agent is waiting on and doing. */
+export interface ResolvedBooking {
+  reservationId: string;
+  property: string | null;
+  guestName: string | null;
+  arrivalDate: string | null;
+  departureDate: string | null;
+  stayStatus: string;
+}
+
 export type StoredConversationWithAgent = StoredConversation & {
   agent?: AgentState;
+  booking?: ResolvedBooking | null;
 };
 
 function toApproval(
@@ -156,22 +198,24 @@ export function toDashboardConversation(
   // waiting, or the agent handed over. Not simply "the guest spoke last" —
   // the agent answers on its own, so that would mark everything.
   const needsAttention = stored.agent?.needsAttention ?? false;
+  const closed = Boolean(stored.agent?.closedAt);
 
   return {
     id: stored.id,
     waId: stored.waId,
     title: stored.profileName ?? `+${stored.waId}`,
-    status: needsAttention ? "needs_attention" : "ongoing",
-    unread: needsAttention || awaitingReply,
+    status: closed ? "closed" : needsAttention ? "needs_attention" : "ongoing",
+    unread: !closed && (needsAttention || awaitingReply),
     mode: "auto",
     details: {
-      property: UNKNOWN,
-      tenantName: stored.profileName ?? `+${stored.waId}`,
-      checkInOut: UNKNOWN,
+      property: stored.booking?.property ?? UNKNOWN,
+      tenantName:
+        stored.booking?.guestName ?? stored.profileName ?? `+${stored.waId}`,
+      checkInOut: formatStay(stored.booking) ?? UNKNOWN,
     },
     messages,
     approval: toApproval(stored.agent),
     activeActions: toActiveActions(stored.agent),
-    resolution: resolutionSteps(),
+    resolution: resolutionSteps(stored.agent),
   };
 }

@@ -19,6 +19,7 @@ import type { Content, Part } from "@google/genai";
 import type { Conversation } from "@/lib/conversations/types";
 
 import { record, summarise } from "./activity";
+import { markProgress } from "./state";
 import { callModel, geminiModel, openingContents } from "./gemini";
 import { TOOLS_BY_NAME } from "./tools/registry";
 import type { ApprovalProposal, ToolContext } from "./tools/types";
@@ -170,6 +171,8 @@ export async function runAgentTurn(
       }
 
       toolCalls.push({ name, args, gate: "auto", output: outcome.output });
+      // Reading the booking, the flat or the job list is the investigation.
+      markProgress(conversation.id, "investigated");
       note("tool", name, {
         gate: "auto",
         args,

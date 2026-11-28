@@ -22,7 +22,12 @@ import { sendText } from "@/lib/whatsapp";
 
 import { geminiConfigured } from "./gemini";
 import { runAgentTurn } from "./run";
-import { createApproval, flagForAttention } from "./state";
+import {
+  createApproval,
+  flagForAttention,
+  getAgentState,
+  markProgress,
+} from "./state";
 
 /** Set `AGENT_AUTOREPLY=off` to watch inbound messages arrive without a reply. */
 function autoreplyEnabled(): boolean {
@@ -118,6 +123,14 @@ export async function handleInboundMessage(
     console.error(
       `[agent] reply to ${conversation.waId} failed (${outcome.code}): ${outcome.error}`,
     );
+    return;
+  }
+
+  markProgress(conversation.id, "tenant_contacted");
+  // Writing to the guest after the repair was confirmed is the follow-up the
+  // brief insists on: a case is not done until the guest has been told.
+  if (getAgentState(conversation.id).progress.repair_confirmed) {
+    markProgress(conversation.id, "followed_up");
   }
 }
 

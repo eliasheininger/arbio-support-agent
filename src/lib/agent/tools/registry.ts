@@ -20,6 +20,7 @@ import {
   searchKnowledge,
 } from "@/lib/arbio/queries";
 
+import { closeCase } from "../state";
 import {
   asNumber,
   asString,
@@ -280,6 +281,35 @@ const escalate: ToolDefinition = {
       urgency: asString(args.urgency, "high"),
       note: "A human has the conversation now. Do not keep answering.",
     });
+  },
+};
+
+const closeTheCase: ToolDefinition = {
+  name: "close_case",
+  description:
+    "Close the case once the problem is actually fixed and the guest has said so. Do not close because you have arranged something — a booked plumber is not a repaired sink, and a refund alone never closes a case. If anything is still open it will refuse and tell you why.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      reason: {
+        type: "string",
+        description: "What the guest confirmed, in their words.",
+      },
+    },
+    required: ["reason"],
+  },
+  execute(args, context) {
+    const outcome = closeCase(context.conversationId);
+    return result(
+      outcome.closed
+        ? { closed: true, reason: asString(args.reason) }
+        : {
+            closed: false,
+            why: outcome.reason,
+            note: "Finish that first, then close.",
+          },
+    );
   },
 };
 
@@ -630,6 +660,7 @@ export const TOOLS: ToolDefinition[] = [
   findTeam,
   raiseJob,
   escalate,
+  closeTheCase,
   dispatchVendor,
   offerCompensation,
   requestAccessCode,
