@@ -1,6 +1,8 @@
 # Agent design
 
-> Planned. Nothing in this document is implemented yet.
+> Partly built. The agent holds a conversation with Gemini
+> (`src/lib/agent/gemini.ts`) from a first, deliberately small system prompt
+> (`src/lib/agent/prompt.ts`). Tools, approvals, and evaluation are planned.
 
 ## Role
 

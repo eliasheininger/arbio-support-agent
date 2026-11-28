@@ -54,6 +54,10 @@ Tools are the only way it touches the world: looking up a booking, creating a
 ticket, requesting a vendor. Every tool declares whether it is **auto** or
 **gated**.
 
+Partly built: Gemini writes the replies from a versioned system prompt
+(`prompt.ts`, `gemini.ts`), with a canned acknowledgement when the model is
+unavailable. No tools yet.
+
 See [`agent-design.md`](agent-design.md).
 
 ### 3. Domain and data (`src/lib/conversations/`, later `src/lib/db/`)
@@ -98,7 +102,8 @@ Server-rendered operator UI:
 
 ## Open questions
 
-Tracked as decision records in [`decisions/`](decisions) — the LLM provider
-and auth are still open. Decided so far: the WhatsApp provider, Meta's Cloud
-API (see [`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
-and the database, Supabase (see [`0004`](decisions/0004-supabase-postgres.md)).
+Tracked as decision records in [`decisions/`](decisions) — auth is still
+open. Decided so far: the WhatsApp provider, Meta's Cloud API (see
+[`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
+the database, Supabase (see [`0004`](decisions/0004-supabase-postgres.md)),
+and the LLM provider, Gemini (see [`0005`](decisions/0005-gemini-as-the-llm-provider.md)).
