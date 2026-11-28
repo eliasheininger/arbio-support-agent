@@ -140,6 +140,8 @@
   --color-timestamp: var(--timestamp);
   --color-bubble-agent: var(--bubble-agent);
   --color-unread: var(--unread);
+  --color-attention: var(--attention);
+  --color-ongoing: var(--ongoing);
 }
 
 :root {
@@ -147,6 +149,13 @@
   --timestamp: #999999;
   --bubble-agent: #cfe8ff;
   --unread: #0088ff;
+  /* The "needs a person" orange. Carried by the section icon, and only
+     there — the row text stays black, so the colour marks the bucket
+     rather than shouting through the whole list. */
+  --attention: #f97316;
+  /* Open cases. Purple reads as "running" next to the attention orange
+     without competing with it for urgency. */
+  --ongoing: #8b5cf6;
 }
 
 .dark {
@@ -154,4 +163,7 @@
   --timestamp: oklch(0.65 0 0);
   --bubble-agent: oklch(0.38 0.06 250);
   --unread: #0088ff;
+  /* Lifted on dark, where #f97316 goes muddy against the panel. */
+  --attention: oklch(0.75 0.17 55);
+  --ongoing: oklch(0.72 0.16 295);
 }
