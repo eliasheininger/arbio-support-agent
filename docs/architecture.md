@@ -41,6 +41,10 @@ payload into an internal `Message`, and appends it to a conversation. Outbound
 replies go back through the provider's send API. The gateway knows nothing
 about the agent's reasoning — it only moves messages.
 
+Built, against Meta's Cloud API. A mock transport and a local simulator at
+`/simulator` drive the real webhook with signed payloads, so the whole path
+runs without a phone number.
+
 See [`whatsapp-integration.md`](whatsapp-integration.md).
 
 ### 2. Agent runtime (`src/lib/agent/`)
@@ -52,7 +56,7 @@ ticket, requesting a vendor. Every tool declares whether it is **auto** or
 
 See [`agent-design.md`](agent-design.md).
 
-### 3. Domain and data (`src/lib/domain/`, `src/lib/db/`)
+### 3. Domain and data (`src/lib/conversations/`, later `src/lib/db/`)
 
 The nouns of the system:
 
@@ -61,6 +65,11 @@ The nouns of the system:
 - **Conversation** — an ordered list of messages with one tenant.
 - **Ticket** — an issue with a status, priority, and history.
 - **ApprovalRequest** — a proposed action, its arguments, and its decision.
+
+`Conversation` and `Message` live in `src/lib/conversations/`, today backed by
+an in-memory store that is lost on restart. The rest are not built yet. The
+database is still an open decision, so every caller goes through the store's
+functions rather than touching its data.
 
 ### 4. Dashboard (`src/app/(dashboard)/`)
 

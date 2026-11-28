@@ -16,3 +16,4 @@ to a page.
 
 - [0001 — Record architecture decisions](0001-record-architecture-decisions.md)
 - [0002 — Next.js with the App Router and Tailwind CSS](0002-nextjs-app-router-and-tailwind.md)
+- [0003 — Meta's WhatsApp Cloud API, behind a swappable transport](0003-whatsapp-cloud-api-with-a-swappable-transport.md)
