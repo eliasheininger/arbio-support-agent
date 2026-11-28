@@ -335,6 +335,12 @@ export function Workspace({
       const sentAt = localTimestamp();
       const messageId = `operator-${sentAt}-${body.length}`;
 
+      // Writing to the guest yourself is the handover. Leaving the agent on
+      // auto would have the two of them answering over each other.
+      if (conversation.mode === "auto") {
+        setModes((current) => ({ ...current, [conversation.id]: "manual" }));
+      }
+
       const message: Message = {
         id: messageId,
         kind: "text",

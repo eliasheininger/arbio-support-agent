@@ -49,7 +49,13 @@ export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
         send();
       }}
     >
-      <InputGroup className="rounded-lg bg-card/75 backdrop-blur-md">
+      <InputGroup
+        // InputGroup dims and greys itself when it contains a disabled
+        // element — meant for a disabled control, but the disabled send
+        // button triggers it and washes out the whole composer. The input
+        // itself is never disabled, so opt out.
+        className="rounded-lg bg-card/75 backdrop-blur-md has-disabled:bg-card/75 has-disabled:opacity-100"
+      >
         <InputGroupTextarea
           value={draft}
           onChange={(event) => setDraft(event.target.value)}

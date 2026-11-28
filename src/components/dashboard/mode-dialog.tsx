@@ -25,7 +25,7 @@ const MODES: {
 }[] = [
   {
     value: "auto",
-    label: "Auto Mode",
+    label: "Agent Mode",
     description:
       "The agent answers the guest on its own. Anything that costs money or sends someone out still waits for your approval.",
     icon: Bot,
@@ -60,6 +60,7 @@ export function ModeDialog({ mode, onModeChange }: ModeDialogProps) {
   }
 
   const current = MODES.find((m) => m.value === mode) ?? MODES[0];
+  const CurrentIcon = current.icon;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -67,10 +68,11 @@ export function ModeDialog({ mode, onModeChange }: ModeDialogProps) {
         render={
           <button
             type="button"
-            className="rounded-md px-2 py-1 text-xs leading-[18px] transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           />
         }
       >
+        <CurrentIcon className="size-4 shrink-0" />
         {current.label}
       </DialogTrigger>
 
@@ -128,7 +130,9 @@ export function ModeDialog({ mode, onModeChange }: ModeDialogProps) {
         </div>
 
         <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+          <DialogClose render={<Button variant="outline" />}>
+            Cancel
+          </DialogClose>
           <Button
             disabled={draft === mode}
             onClick={() => {

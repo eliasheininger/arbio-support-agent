@@ -58,8 +58,15 @@ export function ChatPanel({
     const viewport = panelRef.current?.querySelector(
       '[data-slot="scroll-area-viewport"]',
     );
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [messageCount, conversation.id]);
+    if (!viewport) return;
+    // Set it here rather than inside requestAnimationFrame: rAF does not run
+    // while the page is hidden, so a dashboard in a background tab would come
+    // back showing a stale position. The effect runs after React has committed
+    // the new message, so the height is already right. pinnedHeight is a
+    // dependency because the approval card appearing or clearing changes the
+    // padding, and so the distance to the bottom.
+    viewport.scrollTop = viewport.scrollHeight;
+  }, [messageCount, conversation.id, pinnedHeight]);
 
   // The pinned stack overlays the thread, and its height changes with the
   // approval card (present or not, one line of rationale or three). Measure it
