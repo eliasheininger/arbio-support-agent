@@ -14,6 +14,7 @@
 import type { NextRequest } from "next/server";
 import { connection } from "next/server";
 
+import { ensureStateLoaded } from "@/lib/agent/state";
 import { TOOLS, TOOLS_BY_NAME } from "@/lib/agent/tools/registry";
 import type { ToolContext } from "@/lib/agent/tools/types";
 import { isSimulatorEnabled } from "@/lib/whatsapp";
@@ -36,6 +37,14 @@ export async function GET(): Promise<Response> {
 interface RunBody {
   name?: unknown;
   args?: unknown;
+  /**
+   * The case the tool acts on. Defaults to a throwaway id, which is right for
+   * the read-only tools this route was built for — but a tool that writes
+   * state (`close_case`, and anything that records progress) then writes it
+   * somewhere nothing can see. Pass a real one to exercise those against a
+   * conversation the dashboard is showing.
+   */
+  conversationId?: unknown;
   waId?: unknown;
   reservationId?: unknown;
   unitId?: unknown;
@@ -53,6 +62,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     return Response.json({ error: "expected a JSON body" }, { status: 400 });
   }
 
+  await ensureStateLoaded();
+
   const name = typeof body.name === "string" ? body.name : "";
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) {
@@ -66,7 +77,10 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   const context: ToolContext = {
-    conversationId: "dev",
+    conversationId:
+      typeof body.conversationId === "string" && body.conversationId.trim()
+        ? body.conversationId.trim()
+        : "dev",
     waId: typeof body.waId === "string" ? body.waId : "",
     reservationId:
       typeof body.reservationId === "string" ? body.reservationId : undefined,
