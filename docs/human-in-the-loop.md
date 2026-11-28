@@ -67,6 +67,27 @@ Takeover is a conversation state, not an exit. The operator's messages are
 part of the same transcript; when they hand back, the agent has read
 everything that was said in the meantime.
 
+The state is **per conversation and held on the server** (`AgentState.mode`),
+not in the dashboard. The agent answers inbound messages in a webhook the
+browser never touches, so a mode the server cannot see is a mode the agent
+cannot obey.
+
+While a conversation is `manual`, the agent still runs a full turn on every
+inbound message — it reads, looks things up, and may still propose a gated
+action, because a proposal is a question for a human either way. What it may
+not do is **speak** or **close**:
+
+| | `auto` | `manual` |
+| --- | --- | --- |
+| Reply to the guest | sends | drafts, then stops |
+| Gated tool | creates an ApprovalRequest | unchanged |
+| `close_case` | closes the case | asks, via `CloseSuggestion` |
+
+Closing is gated in manual mode for the same reason sending is: a person is
+answering the guest, and ending their case under them is consequential. The
+agent's judgement is still recorded — it is what raises the "Is this
+conversation done?" card above the composer — but an operator answers it.
+
 ## Audit
 
 Every decision records who made it and when. The transcript of a conversation
