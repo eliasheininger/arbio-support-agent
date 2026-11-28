@@ -73,7 +73,7 @@ export function ContextPanel({
                 Needs you
               </CardTitle>
             </CardHeader>
-            <CardContent className="flex flex-col gap-4">
+            <CardContent className="flex flex-col gap-2">
               {yourTasks.map((action) => (
                 <ActionRow
                   key={action.id}
@@ -92,7 +92,7 @@ export function ContextPanel({
                 Agent is handling
               </CardTitle>
             </CardHeader>
-            <CardContent className="flex flex-col gap-4">
+            <CardContent className="flex flex-col gap-2">
               {agentWork.map((action) => (
                 <ActionRow
                   key={action.id}
@@ -225,7 +225,10 @@ function ActionRow({
     : (action.outcomeLabel ?? action.label);
 
   return (
-    <div className="flex items-start gap-2.5">
+    // Each action sits on the same light grey as a selected row in the list,
+    // so a panel with three of them reads as three things rather than one
+    // paragraph.
+    <div className="flex items-start gap-2.5 rounded-md bg-muted p-3">
       <span
         aria-hidden
         className="mt-0.5 flex size-4 shrink-0 items-center justify-center"
@@ -262,7 +265,7 @@ function ActionRow({
           </a>
         )}
         {action.update && (
-          <p className="mt-1.5 rounded-md bg-muted px-2 py-1.5 text-sm">
+          <p className="mt-1.5 rounded-md bg-background px-2 py-1.5 text-sm">
             {action.update}
           </p>
         )}
@@ -298,7 +301,7 @@ function ActionRow({
               onChange={(event) => setOutcome(event.target.value)}
               placeholder="What did they say?"
               aria-label={`Outcome of: ${action.label}`}
-              className="h-7 text-xs"
+              className="h-7 bg-background text-xs"
             />
             <Button
               type="submit"

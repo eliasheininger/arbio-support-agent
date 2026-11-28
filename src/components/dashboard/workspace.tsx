@@ -70,9 +70,12 @@ function useLiveConversations(): Conversation[] | null {
           conversations: StoredConversation[];
         };
         setLive(data.conversations.map(toDashboardConversation));
-      } catch {
-        // A dev-server restart or a dropped request. The next tick retries;
-        // the dashboard keeps showing what it last had rather than blanking.
+      } catch (cause) {
+        // A dev-server restart or a dropped request: the next tick retries and
+        // the dashboard keeps what it last had. Logged because swallowing it
+        // silently makes the fallback to seeded data look like a mystery
+        // rather than a failed fetch.
+        console.error("[dashboard] live conversations unavailable", cause);
       }
     }
 
