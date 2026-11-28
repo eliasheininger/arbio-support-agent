@@ -4,7 +4,6 @@ import * as React from "react";
 import {
   CalendarDays,
   Check,
-  PhoneCall,
   House,
   TriangleAlert,
   UserRound,
@@ -66,10 +65,9 @@ export function ContextPanel({
             drawing them the same way is how a to-do gets mistaken for a
             progress bar and nobody picks up the phone. */}
         {yourTasks.length > 0 && (
-          <Card className={cn(PANEL, "border-unread/40 bg-unread/[0.04]")}>
+          <Card className={cn(PANEL)}>
             <CardHeader>
-              <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium">
-                <PhoneCall aria-hidden className="size-3.5 text-unread" />
+              <CardTitle className="text-sm leading-6 font-medium text-label">
                 Needs you
               </CardTitle>
             </CardHeader>
