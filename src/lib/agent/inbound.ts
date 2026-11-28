@@ -22,13 +22,15 @@ import { waitForTranscriptions } from "@/lib/speech/transcribe";
 import { sendText } from "@/lib/whatsapp";
 import { isReaction } from "@/lib/whatsapp/normalize";
 
-import { record } from "./activity";
+import { record, summarise } from "./activity";
 import { geminiConfigured } from "./gemini";
 import { runAgentTurn } from "./run";
 import {
   createApproval,
+  ensureStateLoaded,
   flagForAttention,
   getAgentState,
+  getMode,
   markProgress,
 } from "./state";
 
@@ -62,6 +64,14 @@ export async function handleInboundMessage(
   if (!autoreplyEnabled()) return;
   if (isReaction(message)) return;
 
+  // Before anything reads or writes the mode: a cold process has an empty
+  // map, and would take a conversation an operator put on manual for one on
+  // auto and answer over them. It has to come before the transcription
+  // check below as well — that path calls flagForAttention, and hydration
+  // skips a conversation already in the map, so a write that landed first
+  // would stop the stored state from ever being read back.
+  await ensureStateLoaded();
+
   // The turn for the newest message answers for all of them, so it must not
   // start while one is still unreadable.
   await waitForTranscriptions(conversation.id);
@@ -72,6 +82,14 @@ export async function handleInboundMessage(
   }
 
   let reply: string;
+  // Who had the conversation before this turn ran. The exemption below is
+  // for the single turn that performs the handover, and this is what makes
+  // it single: a conversation already on manual gets no reply even if the
+  // model calls escalate_to_human again, which it does — the first version
+  // of this check keyed off the escalation alone, and the agent went on
+  // answering an emergency it had already handed to a person.
+  const modeBefore = getMode(conversation.id);
+  let handedOver = false;
   if (geminiConfigured()) {
     try {
       // Reloaded so the model sees everything persisted up to now, not only
@@ -103,9 +121,13 @@ export async function handleInboundMessage(
       } else {
         reply = turn.text;
         if (turn.escalated) {
-          // Handing over is only real if somebody is told. Without this the
-          // agent says a colleague will take it and nobody ever sees it.
-          flagForAttention(conversation.id, "Agent handed over to a human");
+          handedOver = true;
+          // escalate_to_human has already recorded why and taken the
+          // conversation off the agent. This is the backstop for a turn that
+          // reported an escalation without the tool having run.
+          if (!getAgentState(conversation.id).handover) {
+            flagForAttention(conversation.id, "Agent handed over to a human");
+          }
         }
       }
     } catch (error) {
@@ -135,6 +157,31 @@ export async function handleInboundMessage(
 
   // Checked after generation, because that is where the time goes.
   if (await supersededBy(message, conversation.id)) return;
+
+  // Manual mode stops here, one step short of speaking.
+  //
+  // The turn above still ran: the agent read the message, looked things up,
+  // and may have proposed a gated action — a proposal is a question for a
+  // human whoever is holding the conversation. What it does not get to do is
+  // answer. Two voices replying to one guest is worse than a slow reply, and
+  // the operator took the conversation precisely to stop the first one.
+  //
+  // Read here rather than at the top of the turn, so an operator who takes
+  // over while the model is still thinking is obeyed by the turn already in
+  // flight instead of being talked over one last time.
+  const handoverTurn = handedOver && modeBefore === "auto";
+  if (getMode(conversation.id) === "manual" && !handoverTurn) {
+    record({
+      type: "turn",
+      turnId: `manual-${Date.now()}`,
+      conversationId: conversation.id,
+      waId: conversation.waId,
+      name: "held back — manual mode",
+      summary: summarise(reply),
+    });
+    flagForAttention(conversation.id, "Manual mode — the guest is waiting");
+    return;
+  }
 
   const outcome = await sendText({
     waId: conversation.waId,

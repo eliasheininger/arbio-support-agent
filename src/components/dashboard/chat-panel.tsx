@@ -5,7 +5,9 @@ import { cn } from "cn";
 
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ApprovalCard } from "@/components/dashboard/approval-card";
+import { CloseCard } from "@/components/dashboard/close-card";
 import { Composer } from "@/components/dashboard/composer";
+import { HandoverCard } from "@/components/dashboard/handover-card";
 import { MessageThread } from "@/components/dashboard/message-thread";
 import type { Conversation, ConversationMode } from "@/lib/domain/types";
 
@@ -15,6 +17,12 @@ interface ChatPanelProps {
   onDecline: (id: string) => void;
   onModeChange: (mode: ConversationMode) => void;
   onSend: (body: string) => void;
+  /** Answers to the agent's "is this done?" — see CloseCard. */
+  onCloseCase: () => void;
+  onHandBack: () => void;
+  onDismissClose: () => void;
+  /** "I've got it" on the handover card. */
+  onAcknowledgeHandover: () => void;
   /** Sits before the title — the conversation-list toggle. */
   headerStart?: ReactNode;
   /** Sits at the far end of the header — the context-panel toggle. */
@@ -44,6 +52,10 @@ export function ChatPanel({
   onDecline,
   onModeChange,
   onSend,
+  onCloseCase,
+  onHandBack,
+  onDismissClose,
+  onAcknowledgeHandover,
   headerStart,
   headerEnd,
 }: ChatPanelProps) {
@@ -133,6 +145,32 @@ export function ChatPanel({
                 approval={conversation.approval}
                 onApprove={onApprove}
                 onDecline={onDecline}
+              />
+            </div>
+          )}
+          {/* Shown in either mode, unlike the close card: a handover is what
+              puts the conversation into manual in the first place, so it has
+              to be readable while the switch is still news. */}
+          {conversation.handover &&
+            !conversation.handover.acknowledgedAt && (
+              <div className="pointer-events-auto">
+                <HandoverCard
+                  handover={conversation.handover}
+                  conversation={conversation}
+                  onAcknowledge={onAcknowledgeHandover}
+                  onHandBack={onHandBack}
+                />
+              </div>
+            )}
+          {/* Manual mode only, and never beside a pending approval — the
+              agent will not propose closing while something is still open. */}
+          {conversation.mode === "manual" && conversation.closeSuggestion && (
+            <div className="pointer-events-auto">
+              <CloseCard
+                suggestion={conversation.closeSuggestion}
+                onClose={onCloseCase}
+                onHandBack={onHandBack}
+                onDismiss={onDismissClose}
               />
             </div>
           )}

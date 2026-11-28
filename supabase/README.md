@@ -54,6 +54,21 @@ changes. A migration applied through the MCP gets its own version number: name
 the file with exactly that version (`npx supabase migration list` shows it),
 or `db:push` will try to apply it again.
 
+## Case state
+
+`case_state` holds everything about a ticket that is not a message: whether it
+is open or closed, whether the agent or a person is answering it, which
+milestones have passed, and what the agent has proposed or handed over. One
+row per conversation, keyed by the same `conversation_id` as `complaints`.
+
+`mode` and `closed_at` are columns because the dashboard buckets on them; the
+rest travels as `jsonb`, read and written whole by one process.
+
+Until `20261128231530_case_state.sql` is applied, the app keeps that state in
+memory and logs a warning on start-up — every ticket silently returns to
+"open, agent mode" whenever the server restarts. The code degrades on purpose,
+so it can ship before the migration lands.
+
 ## Security
 
 Row-level security is enabled on every table in `public`. A table without
