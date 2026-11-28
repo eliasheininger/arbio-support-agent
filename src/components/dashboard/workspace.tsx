@@ -33,6 +33,8 @@ import type {
   Message,
 } from "@/lib/domain/types";
 import { localTimestamp } from "@/lib/time";
+import { toDashboardConversation } from "@/lib/conversations/to-dashboard";
+import type { Conversation as StoredConversation } from "@/lib/conversations/types";
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
 
@@ -45,6 +47,55 @@ const PANES_STORAGE_KEY = "arbio:dashboard:panes";
  * this constant goes away.
  */
 const VENDOR_CALLBACK_MS = 6000;
+
+/** How often the dashboard asks the gateway what it has recorded. */
+const LIVE_POLL_MS = 2000;
+
+/**
+ * The conversations the gateway has actually recorded.
+ *
+ * Polled rather than streamed: at this scale an interval is far less
+ * machinery than an SSE channel that then has to be kept working. The raw
+ * response is compared before parsing, so an unchanged transcript costs
+ * nothing and does not re-render the thread every two seconds.
+ *
+ * Returns null until the first reply, which lets the caller tell "not loaded
+ * yet" apart from "loaded, and there is nothing there".
+ */
+function useLiveConversations(): Conversation[] | null {
+  const [live, setLive] = useState<Conversation[] | null>(null);
+  const lastPayload = useRef<string>("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function tick() {
+      try {
+        const response = await fetch("/api/conversations");
+        if (!response.ok) return;
+        const text = await response.text();
+        if (cancelled || text === lastPayload.current) return;
+        lastPayload.current = text;
+        const data = JSON.parse(text) as {
+          conversations: StoredConversation[];
+        };
+        setLive(data.conversations.map(toDashboardConversation));
+      } catch {
+        // A dev-server restart or a dropped request. The next tick retries;
+        // the dashboard keeps showing what it last had rather than blanking.
+      }
+    }
+
+    void tick();
+    const timer = setInterval(() => void tick(), LIVE_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  return live;
+}
 
 interface Panes {
   nav: boolean;
@@ -181,9 +232,15 @@ export function Workspace({
    * one — the navigation needs to know which conversations have work running
    * so it can say so.
    */
+  const live = useLiveConversations();
+  // Real conversations once there are any; the seeded ones until then, so the
+  // dashboard is never blank and the approval walkthrough still has somewhere
+  // to live.
+  const source = live && live.length > 0 ? live : conversations;
+
   const merged = useMemo(
     () =>
-      conversations.map((conversation) => {
+      source.map((conversation) => {
         const outcome = outcomes[conversation.id];
         const status = decisions[conversation.approval?.id ?? ""];
         return {
@@ -201,7 +258,7 @@ export function Workspace({
               : conversation.approval,
         };
       }),
-    [conversations, outcomes, decisions, modes],
+    [source, outcomes, decisions, modes],
   );
 
   const selected = useMemo(
