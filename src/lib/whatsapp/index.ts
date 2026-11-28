@@ -16,12 +16,14 @@ import { serviceWindow } from "@/lib/conversations/types";
 import type { Message, MessageAuthor } from "@/lib/conversations/types";
 
 import { resolveConfig, type WhatsAppConfig } from "./config";
+import { isSimulatedConversation } from "./simulated";
 import { createCloudTransport } from "./transports/cloud";
 import { createMockTransport } from "./transports/mock";
 import type { WhatsAppTransport } from "./transports/types";
 
 export { resolveConfig, isSimulatorEnabled } from "./config";
 export type { WhatsAppConfig, WhatsAppMode } from "./config";
+export { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
 
 /**
  * Transports are cheap, but the config check that builds them throws on bad
@@ -56,6 +58,9 @@ export type SendOutcome =
  * instead of disappearing. The 24-hour service window is checked first: outside
  * it Meta rejects free-form text, and failing here gives a clearer reason than
  * the provider's error code would.
+ *
+ * A simulated conversation always takes the mock transport, whatever the mode:
+ * its tenant is invented, but the number may be someone's.
  */
 export async function sendText(params: {
   waId: string;
@@ -65,7 +70,7 @@ export async function sendText(params: {
   allowOutsideWindow?: boolean;
 }): Promise<SendOutcome> {
   const { waId, body, author, allowOutsideWindow = false } = params;
-  const { transport } = getTransport();
+  const { config, transport: configured } = getTransport();
 
   // A tenant we have never heard from has no open window either, so the check
   // runs whether or not a conversation exists. Meta would reject the send; this
@@ -83,6 +88,11 @@ export async function sendText(params: {
       };
     }
   }
+
+  const transport =
+    conversation && isSimulatedConversation(conversation)
+      ? createMockTransport(config)
+      : configured;
 
   const message = await recordOutbound({ waId, author, text: body });
   const result = await transport.sendText({ to: waId, body });

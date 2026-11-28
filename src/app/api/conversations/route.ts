@@ -12,7 +12,7 @@ import { getAgentState } from "@/lib/agent/state";
 import { findReservationsByPhone, getUnit } from "@/lib/arbio/queries";
 import { listConversations } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
-import { resolveConfig } from "@/lib/whatsapp";
+import { isSimulatedConversation, resolveConfig } from "@/lib/whatsapp";
 
 /** The stay behind a number, flattened to what the context panel shows. */
 function bookingFor(waId: string) {
@@ -40,6 +40,9 @@ export async function GET(): Promise<Response> {
   const conversations = (await listConversations()).map((conversation) => ({
     ...conversation,
     serviceWindow: serviceWindow(conversation),
+    // Whether every message the tenant sent came from the simulator. The
+    // simulator shows only these; the dashboard shows real and simulated alike.
+    simulated: isSimulatedConversation(conversation),
     // What the agent is waiting on and what it is doing. The dashboard needs
     // it beside the messages; fetching it separately would let the two drift.
     agent: getAgentState(conversation.id),

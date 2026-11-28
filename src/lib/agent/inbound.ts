@@ -19,6 +19,7 @@
 import { getConversation } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { sendText } from "@/lib/whatsapp";
+import { isReaction } from "@/lib/whatsapp/normalize";
 
 import { record } from "./activity";
 import { geminiConfigured } from "./gemini";
@@ -48,7 +49,7 @@ async function supersededBy(
 ): Promise<boolean> {
   const current = await getConversation(conversationId);
   const lastInbound = current?.messages.findLast(
-    (m) => m.direction === "inbound",
+    (m) => m.direction === "inbound" && !isReaction(m),
   );
   return lastInbound !== undefined && lastInbound.id !== message.id;
 }
@@ -58,6 +59,7 @@ export async function handleInboundMessage(
   conversation: Conversation,
 ): Promise<void> {
   if (!autoreplyEnabled()) return;
+  if (isReaction(message)) return;
 
   let reply: string;
   if (geminiConfigured()) {

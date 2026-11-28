@@ -10,7 +10,12 @@
  */
 
 import type { InboundInput } from "@/lib/conversations/store";
-import type { DeliveryStatus, MessageKind, MessageMedia } from "@/lib/conversations/types";
+import type {
+  DeliveryStatus,
+  Message,
+  MessageKind,
+  MessageMedia,
+} from "@/lib/conversations/types";
 
 import type {
   WebhookMedia,
@@ -29,6 +34,8 @@ export interface NormalizedStatus {
 export interface NormalizedPayload {
   inbound: InboundInput[];
   statuses: NormalizedStatus[];
+  /** Changes for a number that is not ours, by phone number id. */
+  foreignNumbers: string[];
 }
 
 /** Meta sends Unix seconds as a string. */
@@ -66,6 +73,10 @@ function describeUnsupported(message: WebhookMessage): string {
       return "[shared a contact]";
     case "order":
       return "[order]";
+    case "reaction":
+      return message.reaction?.emoji
+        ? `[reacted ${message.reaction.emoji}]`
+        : "[removed a reaction]";
     case "button":
     case "interactive":
       return "[tapped a button]";
@@ -153,16 +164,31 @@ function normalizeStatus(status: WebhookStatus): NormalizedStatus {
  * Unknown `field` values are skipped: a WhatsApp Business Account emits
  * notifications we have not subscribed to or do not care about, and they must
  * not fail the request — Meta would retry a payload we will never want.
+ *
+ * So are changes for another phone number. One app receives the webhooks of
+ * every number it is subscribed to, and replies always leave from ours: a
+ * message to a different number would be answered from the wrong one. The
+ * dashboard's "Test" button sends such a payload too.
  */
-export function normalizePayload(payload: WebhookPayload): NormalizedPayload {
+export function normalizePayload(
+  payload: WebhookPayload,
+  phoneNumberId: string,
+): NormalizedPayload {
   const inbound: InboundInput[] = [];
   const statuses: NormalizedStatus[] = [];
+  const foreignNumbers: string[] = [];
 
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
       if (change.field !== "messages") continue;
       const value = change.value;
       if (!value) continue;
+
+      const addressee = value.metadata?.phone_number_id;
+      if (addressee !== phoneNumberId) {
+        foreignNumbers.push(addressee ?? "unknown");
+        continue;
+      }
 
       for (const message of value.messages ?? []) {
         const normalized = normalizeMessage(message, value);
@@ -174,7 +200,17 @@ export function normalizePayload(payload: WebhookPayload): NormalizedPayload {
     }
   }
 
-  return { inbound, statuses };
+  return { inbound, statuses, foreignNumbers };
+}
+
+/**
+ * Whether a recorded message is an emoji reaction.
+ *
+ * Reactions stay in the transcript but are not something to answer: a thumbs-up
+ * on our reply must not start another agent turn.
+ */
+export function isReaction(message: Pick<Message, "raw">): boolean {
+  return (message.raw as Partial<WebhookMessage> | undefined)?.type === "reaction";
 }
 
 /**

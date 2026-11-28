@@ -42,6 +42,7 @@ import type {
 
 interface ConversationWithWindow extends Conversation {
   serviceWindow: ServiceWindow;
+  simulated: boolean;
 }
 
 interface TranscriptResponse {
@@ -540,7 +541,9 @@ function Header({
 
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={mode === "cloud" ? "default" : "secondary"}>
-          {mode === "cloud" ? "cloud — live Meta API" : "mock — no network"}
+          {mode === "cloud"
+            ? "cloud — simulated chats stay local"
+            : "mock — no network"}
         </Badge>
         <Badge variant="outline">{graphApiVersion}</Badge>
         <Badge variant="outline">+{businessPhoneNumber}</Badge>
@@ -549,15 +552,20 @@ function Header({
             {serviceWindow.open ? "24h window open" : "24h window closed"}
           </Badge>
         ) : null}
-        <Separator orientation="vertical" className="h-6" />
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void onReset()}
-          disabled={busy}
-        >
-          Reset store
-        </Button>
+        {/* A reset would delete real tenants' messages too. */}
+        {mode === "mock" ? (
+          <>
+            <Separator orientation="vertical" className="h-6" />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void onReset()}
+              disabled={busy}
+            >
+              Reset store
+            </Button>
+          </>
+        ) : null}
       </div>
     </header>
   );
@@ -718,7 +726,12 @@ async function fetchTranscript(): Promise<TranscriptResponse> {
   const response = await fetch("/api/conversations", { cache: "no-store" });
   if (!response.ok)
     throw new Error(`transcript fetch failed: ${response.status}`);
-  return (await response.json()) as TranscriptResponse;
+  const transcript = (await response.json()) as TranscriptResponse;
+  // Real tenants belong in the dashboard. Nobody can write as them from here.
+  return {
+    ...transcript,
+    conversations: transcript.conversations.filter((c) => c.simulated),
+  };
 }
 
 function formatTime(iso: string): string {

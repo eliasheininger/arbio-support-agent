@@ -96,7 +96,13 @@ export function resolveConfig(): WhatsAppConfig {
   };
 }
 
-/** True when the local simulator and its dev-only routes should be reachable. */
+/**
+ * True when the local simulator and its dev-only routes should be reachable.
+ *
+ * In cloud mode too, outside production: replies in a simulated conversation
+ * always take the mock transport (see simulated.ts), so the simulator can run
+ * next to the live number without messaging anyone.
+ */
 export function isSimulatorEnabled(): boolean {
   return process.env.NODE_ENV !== "production" || env("WHATSAPP_MODE") === "mock";
 }

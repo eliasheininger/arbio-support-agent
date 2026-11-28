@@ -11,25 +11,10 @@
  * status webhook arrives. `POST /api/dev/status` injects one on demand.
  */
 
-import { randomBytes } from "node:crypto";
-
 import type { WhatsAppConfig } from "../config";
+import { simulatedMessageId } from "../simulated";
 import { TEXT_BODY_MAX_LENGTH } from "../types";
 import type { SendResult, WhatsAppTransport } from "./types";
-
-/**
- * A provider message id shaped like Meta's.
- *
- * Real ids are `wamid.` followed by base64. "MOCK" is embedded so a stray mock
- * id is obvious in a log or a database, and greppable if one ever escapes.
- */
-function mockMessageId(): string {
-  const payload = Buffer.concat([
-    Buffer.from("MOCK"),
-    randomBytes(18),
-  ]).toString("base64");
-  return `wamid.${payload}`;
-}
 
 export function createMockTransport(config: WhatsAppConfig): WhatsAppTransport {
   return {
@@ -54,7 +39,7 @@ export function createMockTransport(config: WhatsAppConfig): WhatsAppTransport {
         `[whatsapp:mock] ${config.displayPhoneNumber} -> ${to}: ${JSON.stringify(body)}`,
       );
 
-      return { ok: true, providerMessageId: mockMessageId() };
+      return { ok: true, providerMessageId: simulatedMessageId() };
     },
   };
 }

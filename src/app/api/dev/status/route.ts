@@ -8,7 +8,7 @@
 
 import type { NextRequest } from "next/server";
 
-import { isSimulatorEnabled, resolveConfig } from "@/lib/whatsapp";
+import { isSimulatedMessageId, isSimulatorEnabled, resolveConfig } from "@/lib/whatsapp";
 import { statusPayload } from "@/lib/whatsapp/fixtures";
 import { deliverToWebhook } from "@/lib/whatsapp/simulator";
 import type { WebhookStatus } from "@/lib/whatsapp/types";
@@ -38,6 +38,12 @@ export async function POST(request: NextRequest): Promise<Response> {
     return Response.json(
       { error: "providerMessageId and waId are required" },
       { status: 400 },
+    );
+  }
+  if (!isSimulatedMessageId(providerMessageId)) {
+    return Response.json(
+      { error: "that message went out through Meta; its status can only come from Meta" },
+      { status: 409 },
     );
   }
   if (!STATUSES.has(status)) {

@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 
 import type { WhatsAppConfig } from "./config";
+import { simulatedMessageId } from "./simulated";
 import type {
   WebhookPayload,
   WebhookMessage,
@@ -19,11 +20,6 @@ import type {
 
 /** Placeholder WhatsApp Business Account id for simulated payloads. */
 const MOCK_WABA_ID = "102290129340398";
-
-function wamid(): string {
-  const payload = Buffer.concat([Buffer.from("MOCK"), randomBytes(18)]).toString("base64");
-  return `wamid.${payload}`;
-}
 
 function unixSeconds(): string {
   return Math.floor(Date.now() / 1000).toString();
@@ -60,7 +56,7 @@ export function inboundTextPayload(
 ): WebhookPayload {
   const message: WebhookMessage = {
     from: params.waId,
-    id: params.messageId ?? wamid(),
+    id: params.messageId ?? simulatedMessageId(),
     timestamp: unixSeconds(),
     type: "text",
     text: { body: params.body },
@@ -85,7 +81,7 @@ export function inboundImagePayload(
 ): WebhookPayload {
   const message: WebhookMessage = {
     from: params.waId,
-    id: wamid(),
+    id: simulatedMessageId(),
     timestamp: unixSeconds(),
     type: "image",
     image: {

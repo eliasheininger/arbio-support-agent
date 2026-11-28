@@ -43,8 +43,9 @@ export interface WebhookValue {
 }
 
 export interface WebhookContact {
-  profile: { name?: string };
-  wa_id: string;
+  profile?: { name?: string };
+  /** Absent for users identified by username, like `WebhookMessage.from`. */
+  wa_id?: string;
   /** Business-scoped user id. Present for users identified by username. */
   user_id?: string;
 }
@@ -62,6 +63,7 @@ export type WebhookMessageType =
   | "button"
   | "interactive"
   | "order"
+  | "reaction"
   | "system"
   | "unknown";
 
@@ -86,6 +88,8 @@ export interface WebhookMessage {
     name?: string;
     address?: string;
   };
+  /** `emoji` is absent when the tenant takes a reaction back. */
+  reaction?: { message_id: string; emoji?: string };
   /** Set when the tenant replies to a specific message. */
   context?: { from?: string; id?: string };
   errors?: WebhookError[];
@@ -136,7 +140,9 @@ export interface SendTextRequest {
   messaging_product: "whatsapp";
   recipient_type: "individual";
   /** Recipient's phone number in international format. */
-  to: string;
+  to?: string;
+  /** Business-scoped user id, in place of `to` when the number is hidden. */
+  recipient?: string;
   type: "text";
   text: {
     body: string;

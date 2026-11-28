@@ -1,7 +1,9 @@
 # WhatsApp integration
 
-The gateway is implemented. The agent behind it is not — inbound messages
-currently get a canned acknowledgement. See [`agent-design.md`](agent-design.md).
+Guests message a WhatsApp number, Meta delivers each message to our webhook, and
+the agent's reply goes back to their phone. Without Meta credentials the same
+code runs against a local simulator. See [`agent-design.md`](agent-design.md)
+for what the agent does with a message.
 
 ## Why WhatsApp
 
@@ -42,11 +44,18 @@ What it gives you:
 | Send a photo | media normalisation, where the binary is not fetched yet |
 | **Replay last message** | idempotency — the duplicate must be ignored, not answered twice |
 | `delivered` / `read` / `failed` | status webhooks, including out-of-order arrival |
-| **Reset store** | clears the in-memory transcript |
+| **Reset store** | clears the transcript, unless the database is shared |
 | Last payload sent | the exact signed bytes, to compare against Meta's docs |
 
 Set `AGENT_AUTOREPLY=off` in `.env.local` to watch messages arrive without a
 reply.
+
+The simulator also works in cloud mode, next to the live number. Simulated
+messages carry `MOCK` in their id, and a conversation that consists only of
+those is always answered through the mock transport, so nothing goes to Meta or
+to whoever owns an invented number (`src/lib/whatsapp/simulated.ts`). The
+simulator refuses numbers that have a real conversation, cannot change the
+status of a message Meta delivered, and cannot reset the store in cloud mode.
 
 The simulator and the `/api/dev/*` routes it drives are development tooling. In
 a production build the dev routes return 404 on every request, and the page
@@ -66,12 +75,16 @@ src/lib/whatsapp/
   normalize.ts   wire format -> domain model, the only bridge between the two
   fixtures.ts    payload builders, used by the simulator
   simulator.ts   signs a payload and delivers it to our own webhook
+  simulated.ts   tells simulated conversations from real ones
   transports/    cloud.ts (Graph API) and mock.ts (no network)
   index.ts       sendText(), the only way the app sends anything
 
 src/lib/conversations/
   types.ts       Message, Conversation, the 24-hour service window
-  store.ts       in-memory, development only — see "Not done yet"
+  store.ts       Postgres when DATABASE_URL is set, otherwise memory
+
+scripts/
+  whatsapp-setup.mjs  registers the webhook with Meta
 ```
 
 The wire types and the domain types are deliberately separate. A Graph API
@@ -102,6 +115,12 @@ The order is not negotiable.
   check, a retry means the agent answers twice. This also covers replay: the
   signature has no timestamp, so a captured payload stays valid forever.
 
+- **Only our number.** One Meta app receives the webhooks of every number it is
+  subscribed to. Changes for another `phone_number_id` are dropped, or they
+  would be answered from the wrong number.
+- **Reactions are recorded, not answered.** A thumbs-up on our reply must not
+  start another agent turn.
+
 Delivery status only moves forward — a late `sent` cannot undo a `read` — and
 `failed` always wins, because it is the one state an operator must not miss.
 
@@ -122,44 +141,71 @@ Meta fetch whatever URL ended up echoed into a reply.
 
 ## Going live
 
-No code changes. Set these in `.env.local`:
+No code changes. You need a Meta app, two secrets, and a public URL for one path.
+
+**1. Create the bot at Meta.** At
+[developers.facebook.com/apps](https://developers.facebook.com/apps), click
+**Create App** and choose the use case **Connect with customers through
+WhatsApp**. Meta generates a free test phone number; you do not buy one. Under
+**API Setup**, generate an access token and add the phones you will test with as
+recipients.
+
+**2. Put the two secrets in `.env.local`:**
 
 ```bash
-WHATSAPP_MODE=cloud
-WHATSAPP_ACCESS_TOKEN=…
-WHATSAPP_PHONE_NUMBER_ID=…
-WHATSAPP_VERIFY_TOKEN=…        # any string you invent; Meta echoes it back
-WHATSAPP_APP_SECRET=…          # App Dashboard → Settings → Basic
+WHATSAPP_ACCESS_TOKEN=…        # API Setup → Generate access token
+WHATSAPP_APP_SECRET=…          # App settings → Basic
 ```
 
-Cloud mode refuses to start if any are missing, so a mock placeholder can never
-reach Meta.
+**3. Look up the rest:**
 
-Then:
+```bash
+npm run whatsapp:setup
+```
 
-1. Create a **Business** app at [developers.facebook.com](https://developers.facebook.com)
-   and add the **WhatsApp** product. Meta generates a free test phone number;
-   you do not buy one. Add your own phone under **API Setup → To** as a
-   verified recipient.
-2. Expose localhost: `ngrok http 3000`.
-3. In **WhatsApp → Configuration**, set the callback URL to
-   `https://<tunnel>/api/whatsapp/webhook`, paste the same verify token, and
-   subscribe to the **messages** field. Meta calls `GET` once and expects
-   `hub.challenge` echoed back — the route handles this.
-4. Message the test number from your verified phone.
+This checks the secrets, finds the phone number, generates the verify token, and
+adds the missing variables to the file. Start (or restart) the server afterwards:
+it is now in cloud mode, and refuses to start if a credential is missing.
 
-Two things to know about the test number. It cannot message arbitrary people —
-only the handful of recipients you verify — so it is for development, not a
-pilot. And the token on the API Setup page is temporary; Meta's own docs say it
-is "not suitable for development purposes". Create a system user with
-`whatsapp_business_messaging` and `whatsapp_business_management` for a permanent
-one.
+**4. Expose the webhook, and only the webhook.** The dashboard and its API have
+no login. A tunnel to the whole app would let anyone who has the URL read every
+conversation and send messages as Arbio. With Tailscale, on the port the server
+uses:
+
+```bash
+tailscale funnel --bg --set-path=/api/whatsapp/webhook \
+  http://127.0.0.1:3000/api/whatsapp/webhook
+```
+
+The URL stays the same across restarts. `tailscale funnel reset` takes it down.
+Do this after step 3: in mock mode the app secret is the placeholder from this
+repository, so anyone could sign a payload.
+
+**5. Point Meta at it:**
+
+```bash
+npm run whatsapp:setup -- https://<public host>
+```
+
+This plays Meta's handshake against the URL, refuses if the dashboard is public
+too, registers the callback for the `messages` field, and subscribes the app to
+the WhatsApp Business Account. The last one is easy to miss by hand: without it
+the webhook verifies and then stays silent. It ends with a `wa.me` link to
+message the bot, or with the reason Meta blocks the account from sending. A
+blocked account still receives messages, but every reply fails with `131031`.
+
+Two things to know about the test number. It cannot message arbitrary people,
+only the handful of recipients you verify, so it is for development, not a
+pilot. And the token on the API Setup page expires quickly (the setup command
+prints when). For a lasting one, create a system user in Business Settings with
+`whatsapp_business_messaging` and `whatsapp_business_management`. If that token
+covers every account, also set `WHATSAPP_BUSINESS_ACCOUNT_ID`.
+
+An app has one callback URL, so only one machine receives messages at a time.
+Whoever ran step 5 last gets them.
 
 ## Not done yet
 
-- **The store is in-memory** (`conversations/store.ts`). It is lost on restart
-  and not shared between instances. Fine for one `next dev`; wrong for anything
-  deployed. The database is still an open decision.
 - **Media is not downloaded.** An inbound photo records its media id, not the
   binary. Fetching it needs an authenticated call to the media endpoint plus
   somewhere to put the bytes.
@@ -167,7 +213,8 @@ one.
   for 09:00") and for replying after the window closes. Templates need Meta's
   approval, which takes time — worth starting early.
 - **No rate-limit handling.** The cloud transport marks 429 and 5xx retryable
-  but nothing retries them yet.
+  but nothing retries them yet. Only a send that never reached Meta is retried,
+  because repeating any other one could deliver it twice.
 - **No tenant resolution.** A phone number is not yet mapped to a booking or a
   property.
 
