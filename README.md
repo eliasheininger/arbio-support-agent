@@ -93,6 +93,7 @@ The app runs at [http://localhost:3000](http://localhost:3000).
 | `npm run build` | Production build |
 | `npm start` | Serve the production build |
 | `npm run lint` | Lint with ESLint |
+| `npm run whatsapp:setup` | Connect a WhatsApp number, see [`docs/whatsapp-integration.md`](docs/whatsapp-integration.md) |
 | `npm run db:*` | Database commands, see [`supabase/README.md`](supabase/README.md) |
 
 ### Environment variables
