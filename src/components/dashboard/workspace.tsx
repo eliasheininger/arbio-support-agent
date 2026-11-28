@@ -212,7 +212,17 @@ export function Workspace({
   );
 
   // Mode is per conversation: taking one off the agent leaves the others alone.
+  // Held locally as well as on the server so a click lands immediately; the
+  // poll two seconds later brings back the server's answer either way.
   const [modes, setModes] = useState<Record<string, ConversationMode>>({});
+
+  // Which close suggestion each conversation has already been answered with,
+  // keyed by its timestamp. Without this the card sits there for a poll after
+  // the click, and a second click closes a case the operator did not mean to
+  // close twice. Keyed by `at` so a later suggestion asks again.
+  const [answeredClose, setAnsweredClose] = useState<Record<string, string>>(
+    {},
+  );
 
   // What an approval produced: the line the agent sent the guest, and the work
   // it is now carrying out. Local until the agent runtime owns this.
@@ -270,9 +280,14 @@ export function Workspace({
             conversation.approval && status
               ? { ...conversation.approval, status }
               : conversation.approval,
+          closeSuggestion:
+            conversation.closeSuggestion &&
+            answeredClose[conversation.id] !== conversation.closeSuggestion.at
+              ? conversation.closeSuggestion
+              : undefined,
         };
       }),
-    [source, outcomes, decisions, modes],
+    [source, outcomes, decisions, modes, answeredClose],
   );
 
   const selected = useMemo(
@@ -346,6 +361,117 @@ export function Workspace({
     });
   }, []);
 
+  /**
+   * Tell the server about a case-level move: who answers it, or that it is
+   * over.
+   *
+   * Seeded conversations have no `waId` — the store has never heard of them —
+   * so for those the change stops at the dashboard rather than posting an id
+   * the route can only 404. Resolves to whether the server took it.
+   */
+  const postCase = useCallback(
+    (conversation: Conversation, body: Record<string, unknown>) => {
+      if (!conversation.waId) return Promise.resolve(true);
+      return fetch("/api/case", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ conversationId: conversation.id, ...body }),
+      })
+        .then((response) => response.ok)
+        .catch((cause) => {
+          console.error("[dashboard] updating the case failed", cause);
+          return false;
+        });
+    },
+    [],
+  );
+
+  /**
+   * Hand a conversation to a person, or give it back to the agent.
+   *
+   * This has to reach the server. The agent answers inbound messages in a
+   * webhook that never sees the browser, so a mode kept only here would let
+   * it carry on replying underneath an operator who had taken over.
+   */
+  const changeMode = useCallback(
+    (conversation: Conversation, mode: ConversationMode) => {
+      setModes((current) => ({ ...current, [conversation.id]: mode }));
+      void postCase(conversation, { mode });
+    },
+    [postCase],
+  );
+
+  /** Take the open suggestion off the screen, whatever the answer was. */
+  const answerClose = useCallback((conversation: Conversation) => {
+    const at = conversation.closeSuggestion?.at;
+    if (!at) return;
+    setAnsweredClose((current) => ({ ...current, [conversation.id]: at }));
+  }, []);
+
+  /**
+   * "Close ticket": the case is over and the agent has the guest back.
+   *
+   * The server can still refuse — something may have opened between the agent
+   * asking and the operator clicking — and if it does the question goes back
+   * up rather than leaving somebody believing they closed a live case.
+   */
+  const closeCase = useCallback(() => {
+    const conversation = selected;
+    answerClose(conversation);
+    setModes((current) => ({ ...current, [conversation.id]: "auto" }));
+    void postCase(conversation, { close: true, mode: "auto" }).then((ok) => {
+      if (ok) return;
+      setAnsweredClose((current) => {
+        const next = { ...current };
+        delete next[conversation.id];
+        return next;
+      });
+      setModes((current) => ({ ...current, [conversation.id]: "manual" }));
+    });
+  }, [selected, answerClose, postCase]);
+
+  /** "Hand back to agent": not finished, but the agent can carry it. */
+  const handBackToAgent = useCallback(() => {
+    const conversation = selected;
+    answerClose(conversation);
+    changeMode(conversation, "auto");
+  }, [selected, answerClose, changeMode]);
+
+  /**
+   * The row menu's close and reopen.
+   *
+   * Separate from the card's `closeCase`, which acts on whatever thread is
+   * open; these take the conversation they were invoked on, so an operator
+   * can tidy a list without visiting every case in it.
+   */
+  const closeTicket = useCallback(
+    (conversation: Conversation) => {
+      answerClose(conversation);
+      setModes((current) => ({ ...current, [conversation.id]: "auto" }));
+      void postCase(conversation, { close: true, mode: "auto" });
+    },
+    [answerClose, postCase],
+  );
+
+  const reopenTicket = useCallback(
+    (conversation: Conversation) => {
+      void postCase(conversation, { reopen: true });
+    },
+    [postCase],
+  );
+
+  /** "I've got it": the handover card goes, the conversation stays manual. */
+  const acknowledgeHandover = useCallback(() => {
+    void postCase(selected, { acknowledgeHandover: true });
+  }, [selected, postCase]);
+
+  /** "Not yet": not finished, and it stays with the operator. */
+  const dismissClose = useCallback(() => {
+    const conversation = selected;
+    answerClose(conversation);
+    void postCase(conversation, { dismissClose: true });
+  }, [selected, answerClose, postCase]);
+
   const setMessageStatus = useCallback(
     (
       conversationId: string,
@@ -385,9 +511,7 @@ export function Workspace({
 
       // Writing to the guest yourself is the handover. Leaving the agent on
       // auto would have the two of them answering over each other.
-      if (conversation.mode === "auto") {
-        setModes((current) => ({ ...current, [conversation.id]: "manual" }));
-      }
+      if (conversation.mode === "auto") changeMode(conversation, "manual");
 
       const message: Message = {
         id: messageId,
@@ -428,7 +552,7 @@ export function Workspace({
         )
         .catch(() => setMessageStatus(conversation.id, messageId, "failed"));
     },
-    [selected, setMessageStatus],
+    [selected, changeMode, setMessageStatus],
   );
 
   return (
@@ -443,6 +567,9 @@ export function Workspace({
               conversations={merged}
               selectedId={selected.id}
               onSelect={setSelectedId}
+              onCloseTicket={closeTicket}
+              onReopenTicket={reopenTicket}
+              onModeChange={changeMode}
             />
           </ResizablePanel>
           <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
@@ -464,9 +591,11 @@ export function Workspace({
             onApprove={(id) => decideApproval(id, "approved")}
             onDecline={(id) => decideApproval(id, "declined")}
             onSend={sendMessage}
-            onModeChange={(mode) =>
-              setModes((current) => ({ ...current, [selected.id]: mode }))
-            }
+            onModeChange={(mode) => changeMode(selected, mode)}
+            onCloseCase={closeCase}
+            onHandBack={handBackToAgent}
+            onDismissClose={dismissClose}
+            onAcknowledgeHandover={acknowledgeHandover}
             headerStart={
               <PaneToggle
                 side="left"

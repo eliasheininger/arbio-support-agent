@@ -234,7 +234,9 @@ export function toDashboardConversation(
     title: stored.profileName ?? `+${stored.waId}`,
     status: closed ? "closed" : needsAttention ? "needs_attention" : "ongoing",
     unread: !closed && (needsAttention || awaitingReply),
-    mode: "auto",
+    // Read from the agent state rather than assumed: the handover is a
+    // server-side fact now, so it survives a reload and the agent obeys it.
+    mode: stored.agent?.mode ?? "auto",
     details: {
       property: stored.booking?.property ?? UNKNOWN,
       tenantName:
@@ -243,6 +245,8 @@ export function toDashboardConversation(
     },
     messages,
     approval: toApproval(stored.agent),
+    closeSuggestion: stored.agent?.closeSuggestion,
+    handover: stored.agent?.handover,
     activeActions: toActiveActions(stored.agent),
     resolution: resolutionSteps(stored.agent),
   };

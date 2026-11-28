@@ -1,0 +1,148 @@
+/**
+ * Where case state is kept between restarts.
+ *
+ * `state.ts` holds the live objects in memory and will go on doing so — the
+ * agent reads them synchronously from inside a tool call, and making that
+ * path async would reach into every tool. This is the layer underneath: the
+ * map is filled from Postgres once on start-up, and every change is written
+ * back.
+ *
+ * Degrades rather than fails. With no DATABASE_URL, or before the
+ * `case_state` migration has been applied to the project, every function
+ * here quietly does nothing and the map behaves exactly as it did before —
+ * in memory, lost on restart. That matters because the migration needs a
+ * role the app does not have, so there is a window where the code is
+ * deployed and the table is not.
+ */
+
+import { databaseUrl, db } from "@/lib/db/client";
+
+import type { AgentState } from "./state";
+
+/** Postgres's "undefined_table". Anything else is a real fault. */
+const UNDEFINED_TABLE = "42P01";
+
+/**
+ * Whether the table is missing. Latched after the first failure so a missing
+ * migration costs one failed query, not one per write for the life of the
+ * process.
+ */
+let tableMissing = false;
+let warned = false;
+
+function unavailable(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  if (code === UNDEFINED_TABLE) {
+    tableMissing = true;
+    if (!warned) {
+      warned = true;
+      console.warn(
+        "[case-state] public.case_state does not exist — ticket status will " +
+          "not survive a restart. Apply supabase/migrations/*_case_state.sql.",
+      );
+    }
+    return true;
+  }
+  return false;
+}
+
+function enabled(): boolean {
+  return Boolean(databaseUrl()) && !tableMissing;
+}
+
+/** timestamptz comes back as a Date; a string is accepted rather than trusted. */
+function toIso(value: Date | string | null): string | undefined {
+  if (!value) return undefined;
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+interface Row {
+  conversation_id: string;
+  mode: "auto" | "manual";
+  closed_at: Date | string | null;
+  state: Record<string, unknown>;
+}
+
+/**
+ * Rebuild one AgentState from its row.
+ *
+ * `mode` and `closed_at` are columns, so they are put back on top of the
+ * jsonb rather than read out of it — the columns are what the database can
+ * index, and they are the version that wins if the two ever disagree.
+ */
+function toState(row: Row): AgentState {
+  const rest = (row.state ?? {}) as Partial<AgentState>;
+  return {
+    approvals: rest.approvals ?? [],
+    actions: rest.actions ?? [],
+    events: rest.events ?? [],
+    progress: rest.progress ?? {},
+    needsAttention: rest.needsAttention ?? false,
+    attentionReason: rest.attentionReason,
+    closeSuggestion: rest.closeSuggestion,
+    handover: rest.handover,
+    mode: row.mode,
+    closedAt: toIso(row.closed_at),
+  };
+}
+
+/**
+ * Every case the database knows about.
+ *
+ * Returns an empty map when there is no database or no table, which is what
+ * makes the caller's "hydrate once, then carry on" work in both worlds.
+ */
+export async function loadAllCaseState(): Promise<Map<string, AgentState>> {
+  const loaded = new Map<string, AgentState>();
+  if (!enabled()) return loaded;
+
+  try {
+    const rows = await db()<Row[]>`
+      select conversation_id, mode, closed_at, state from public.case_state
+    `;
+    for (const row of rows) loaded.set(row.conversation_id, toState(row));
+  } catch (error) {
+    if (!unavailable(error)) {
+      // A real fault. The agent still works from memory, so this is logged
+      // rather than thrown — a database that is briefly unreachable should
+      // not stop a tenant getting an answer.
+      console.error("[case-state] could not load", error);
+    }
+  }
+  return loaded;
+}
+
+/** Write one case back. Fire-and-forget: callers do not wait on durability. */
+export async function saveCaseState(
+  conversationId: string,
+  state: AgentState,
+): Promise<void> {
+  if (!enabled()) return;
+
+  // The two indexed facts go in columns; the rest travels whole.
+  const { mode, closedAt, ...rest } = state;
+
+  try {
+    // Columns written out rather than built with postgres.js's object
+    // helper: the helper is neat, but spelling the statement out is the
+    // version anyone can check against the migration by eye.
+    const sql = db();
+    await sql`
+      insert into public.case_state (conversation_id, mode, closed_at, state)
+      values (
+        ${conversationId},
+        ${mode},
+        ${closedAt ?? null},
+        ${sql.json(rest as Record<string, unknown>)}
+      )
+      on conflict (conversation_id) do update set
+        mode      = excluded.mode,
+        closed_at = excluded.closed_at,
+        state     = excluded.state
+    `;
+  } catch (error) {
+    if (!unavailable(error)) {
+      console.error(`[case-state] could not save ${conversationId}`, error);
+    }
+  }
+}

@@ -17,6 +17,8 @@
 
 import { randomUUID } from "node:crypto";
 
+import { loadAllCaseState, saveCaseState } from "./state-store";
+
 export type ApprovalStatus = "pending" | "approved" | "declined";
 
 export interface ApprovalFact {
@@ -51,6 +53,55 @@ export type ActionStatus = "in_progress" | "done" | "failed";
  * desk — and the dashboard must not draw those the same way.
  */
 export type ActionExecutor = "agent" | "human";
+
+/**
+ * Who answers the guest.
+ *
+ *   auto    the agent replies on its own; gated actions still wait for a human
+ *   manual  a person writes every message. The agent keeps reading and keeps
+ *           thinking — it may still propose a gated action — but it may not
+ *           speak to the guest and may not close the case.
+ *
+ * Held here, on the server, and not only in the dashboard. The agent runs in
+ * a webhook the browser never touches, so a mode the server cannot see is a
+ * mode the agent cannot obey: the operator takes the conversation, the agent
+ * keeps answering anyway, and the two of them talk over each other.
+ */
+export type ConversationMode = "auto" | "manual";
+
+/**
+ * The agent's view that the case is finished, held back for a person.
+ *
+ * In manual mode closing is gated for the same reason sending is: a human has
+ * the conversation. So `close_case` stops at a proposal — this — and the
+ * dashboard puts the question to the operator instead of acting on it.
+ */
+/**
+ * The agent handing the conversation to a person, and why.
+ *
+ * `escalate_to_human` used to return a sentence saying "a human has the
+ * conversation now" and write nothing down, so nothing was true: the reason
+ * and the urgency were dropped on the floor and the agent kept answering the
+ * next message. For a gas leak or a break-in that is the wrong behaviour to
+ * leave to a model's cooperation, so the handover is recorded here and the
+ * mode switch happens in code.
+ */
+export interface Handover {
+  /** Why the agent stepped back, in its own words. */
+  reason: string;
+  urgency: "urgent" | "high" | "medium" | "low";
+  /** How the agent thinks the guest should be reached, when it has a view. */
+  channel?: "phone" | "email";
+  at: string;
+  /** Set once an operator has said they have it. Keeps the card off-screen. */
+  acknowledgedAt?: string;
+}
+
+export interface CloseSuggestion {
+  /** What the guest confirmed, in the agent's words. Shown on the card. */
+  reason: string;
+  at: string;
+}
 
 export interface StoredAction {
   id: string;
@@ -109,6 +160,12 @@ export interface CaseEvent {
 export interface AgentState {
   approvals: StoredApproval[];
   actions: StoredAction[];
+  /** Who answers the guest. Defaults to the agent. */
+  mode: ConversationMode;
+  /** Set when the agent wanted to close but manual mode held it back. */
+  closeSuggestion?: CloseSuggestion;
+  /** Set when the agent handed the conversation to a person. */
+  handover?: Handover;
   /**
    * Something here needs a person: an approval is waiting, or the agent
    * handed over. Drives the dot in the dashboard's conversation list.
@@ -134,10 +191,69 @@ function store(): Store {
   return scope[GLOBAL_KEY];
 }
 
+/* Durability ------------------------------------------------------------- */
+
+/**
+ * Fill the map from Postgres, once per process.
+ *
+ * Memoised on the promise rather than a boolean, so a burst of requests
+ * during a cold start all wait on the same query instead of racing to run
+ * it. Entry points await this before touching state; everything below it
+ * stays synchronous, which is what keeps the tools simple.
+ */
+let hydration: Promise<void> | undefined;
+
+export function ensureStateLoaded(): Promise<void> {
+  hydration ??= loadAllCaseState()
+    .then((loaded) => {
+      const { byConversation } = store();
+      for (const [id, state] of loaded) {
+        // Anything written since the process started wins: it is newer than
+        // the row, and overwriting it here would undo a live decision.
+        if (!byConversation.has(id)) byConversation.set(id, heal(state));
+      }
+    })
+    .catch((cause) => {
+      // Already logged in the store. Swallowed here so a database that is
+      // down degrades to memory rather than failing every request.
+      console.error("[agent-state] hydration failed", cause);
+    });
+  return hydration;
+}
+
+/**
+ * Mark a case as changed, and write it back shortly.
+ *
+ * Coalesced on a timer because one operator click can touch the state three
+ * or four times — decide the approval, start the action, re-derive the
+ * attention flag — and that is one row, not four round trips.
+ */
+const dirty = new Set<string>();
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+function flush(): void {
+  flushTimer = undefined;
+  const ids = [...dirty];
+  dirty.clear();
+  for (const id of ids) {
+    const state = store().byConversation.get(id);
+    if (state) void saveCaseState(id, state);
+  }
+}
+
+function touch(conversationId: string): void {
+  dirty.add(conversationId);
+  flushTimer ??= setTimeout(flush, 100);
+  // Node keeps the process alive for a pending timer; this one must never be
+  // the reason a serverless invocation lingers.
+  flushTimer.unref?.();
+}
+
 function emptyState(): AgentState {
   return {
     approvals: [],
     actions: [],
+    mode: "auto",
     needsAttention: false,
     events: [],
     progress: {},
@@ -164,7 +280,25 @@ function heal(state: AgentState): AgentState {
   state.events ??= [];
   state.progress ??= {};
   state.needsAttention ??= false;
+  state.mode ??= "auto";
   return state;
+}
+
+/**
+ * Recompute whether a person still owes this case anything.
+ *
+ * A pending approval, or a job on somebody's desk. Derived rather than
+ * tracked, because every path that can clear the flag has to agree on what
+ * clearing it means — and the one path that disagreed is how a conversation
+ * handed back to the agent sat in "Need Attention" with nothing to attend to.
+ */
+function recomputeAttention(state: AgentState): void {
+  const openApproval = state.approvals.some((a) => a.status === "pending");
+  const openTask = state.actions.some(
+    (a) => a.executor === "human" && a.status === "in_progress",
+  );
+  state.needsAttention = openApproval || openTask;
+  if (!state.needsAttention) state.attentionReason = undefined;
 }
 
 function stateFor(conversationId: string): AgentState {
@@ -212,6 +346,7 @@ export function createApproval(input: {
   state.approvals.push(approval);
   state.needsAttention = true;
   state.attentionReason = input.title;
+  touch(input.conversationId);
   return approval;
 }
 
@@ -240,14 +375,12 @@ export function decideApproval(
   approval.decidedAt = new Date().toISOString();
 
   const state = stateFor(approval.conversationId);
-  const openApproval = state.approvals.some((a) => a.status === "pending");
-  const openTask = state.actions.some(
-    (a) => a.executor === "human" && a.status === "in_progress",
-  );
-  state.needsAttention = openApproval || openTask;
-  if (!state.needsAttention) state.attentionReason = undefined;
+  recomputeAttention(state);
 
-  if (decision === "declined") return { approval };
+  if (decision === "declined") {
+    touch(approval.conversationId);
+    return { approval };
+  }
 
   const subject = approval.subject.toLowerCase();
   // A call is work for a person; everything else the agent carries out.
@@ -279,6 +412,7 @@ export function decideApproval(
     state.attentionReason = labels.running;
   }
 
+  touch(approval.conversationId);
   return { approval, action };
 }
 
@@ -390,15 +524,8 @@ export function completeAction(
     action.update = update;
     action.completedAt = new Date().toISOString();
 
-    // The flag answers "does a person still have to do something here?", so
-    // it has to account for both open approvals and open human tasks.
-    const openApproval = state.approvals.some((a) => a.status === "pending");
-    const openTask = state.actions.some(
-      (a) => a.executor === "human" && a.status === "in_progress",
-    );
-    state.needsAttention = openApproval || openTask;
-    if (!state.needsAttention) state.attentionReason = undefined;
-
+    recomputeAttention(state);
+    touch(action.conversationId);
     return action;
   }
   return undefined;
@@ -425,6 +552,7 @@ export function takeOverAction(id: string): StoredAction | undefined {
     action.executor = "human";
     state.needsAttention = true;
     state.attentionReason ??= `Taken over: ${action.label}`;
+    touch(action.conversationId);
     return action;
   }
   return undefined;
@@ -450,17 +578,76 @@ export function openActionFor(
     .at(-1);
 }
 
+/**
+ * The agent hands the conversation over, and stops being able to answer it.
+ *
+ * The mode switch is the point. The agent tells the guest a colleague is
+ * taking over; if that only became true when somebody noticed a card and
+ * clicked a button, the handover would be as fast as somebody noticing a
+ * card. So it happens here, in code, in the same breath as the record.
+ *
+ * The one thing it must not do is silence the turn it was called in — that
+ * turn's reply is the message telling the guest to ring 112. `inbound.ts`
+ * sends an escalating turn's reply before the manual gate applies.
+ */
+export function recordHandover(input: {
+  conversationId: string;
+  reason: string;
+  urgency: Handover["urgency"];
+  channel?: "phone" | "email";
+}): Handover {
+  const state = stateFor(input.conversationId);
+  const handover: Handover = {
+    reason: input.reason,
+    urgency: input.urgency,
+    channel: input.channel,
+    at: new Date().toISOString(),
+  };
+  state.handover = handover;
+  state.mode = "manual";
+  // A case the agent is escalating is not a finished one, whatever anybody
+  // decided earlier. Without this an emergency on a closed conversation
+  // stays filed under Closed, because closed outranks needs-attention in
+  // the dashboard's bucketing — which is exactly backwards here.
+  state.closedAt = undefined;
+  delete state.progress.closed;
+  state.needsAttention = true;
+  state.attentionReason = input.reason || "Agent handed over to a human";
+  // An agent that has stepped back has no business proposing the case is
+  // finished; whatever it thought before, a person decides now.
+  state.closeSuggestion = undefined;
+  touch(input.conversationId);
+  return handover;
+}
+
+/**
+ * An operator says they have it.
+ *
+ * The conversation stays theirs — this only takes the card down. Clearing
+ * the record instead would lose why the agent stepped back, which is the
+ * part worth keeping.
+ */
+export function acknowledgeHandover(conversationId: string): void {
+  const state = stateFor(conversationId);
+  if (!state.handover) return;
+  state.handover.acknowledgedAt ??= new Date().toISOString();
+  recomputeAttention(state);
+  touch(conversationId);
+}
+
 /** The agent handed over, or something needs a person for another reason. */
 export function flagForAttention(conversationId: string, reason: string): void {
   const state = stateFor(conversationId);
   state.needsAttention = true;
   state.attentionReason = reason;
+  touch(conversationId);
 }
 
 /** First write wins: a milestone records when it happened, not how often. */
 export function markProgress(conversationId: string, key: ProgressKey): void {
   const state = stateFor(conversationId);
   state.progress[key] ??= new Date().toISOString();
+  touch(conversationId);
 }
 
 export function recordEvent(
@@ -474,30 +661,126 @@ export function recordEvent(
     at: new Date().toISOString(),
   };
   state.events.push(entry);
+  touch(conversationId);
   return entry;
+}
+
+/* Mode -------------------------------------------------------------------- */
+
+export function getMode(conversationId: string): ConversationMode {
+  return getAgentState(conversationId).mode;
+}
+
+/**
+ * Hand the conversation to a person, or give it back to the agent.
+ *
+ * Handing back withdraws any open close suggestion: the question "shall I
+ * close this?" was addressed to whoever was holding the conversation, and
+ * once the agent has it again there is nobody being asked.
+ */
+export function setMode(
+  conversationId: string,
+  mode: ConversationMode,
+): AgentState {
+  const state = stateFor(conversationId);
+  state.mode = mode;
+  if (mode === "auto") {
+    state.closeSuggestion = undefined;
+    // Giving the conversation back is the answer to "the agent stepped
+    // back": whatever it stepped back from, an operator has judged it safe
+    // to hand on. Leaving the card up would ask a question already answered.
+    state.handover = undefined;
+    // The agent is answering again, so anything that needed a person only
+    // because a person was holding the conversation no longer does. Without
+    // this the case stays in "Need Attention" reading "Agent thinks this one
+    // is done" — about a question nobody is being asked any more.
+    recomputeAttention(state);
+  }
+  touch(conversationId);
+  return state;
+}
+
+/* Closing ----------------------------------------------------------------- */
+
+/**
+ * What still owes a person, if anything.
+ *
+ * The one rule behind both closing and proposing to close: a closed case with
+ * an uncalled plumber on it is how a guest ends up forgotten.
+ */
+function unfinishedWork(state: AgentState): string | undefined {
+  if (state.approvals.some((a) => a.status === "pending")) {
+    return "an approval is still waiting";
+  }
+  if (state.actions.some((a) => a.status === "in_progress")) {
+    return "an action is still open";
+  }
+  return undefined;
 }
 
 /**
  * Close the case.
  *
- * Refused while a person still owes something, because a closed case with an
- * uncalled plumber on it is how a guest ends up forgotten.
+ * Refused while a person still owes something. The refusal reads the same to
+ * the agent and to an operator, because the reason is the same.
  */
 export function closeCase(
   conversationId: string,
 ): { closed: true } | { closed: false; reason: string } {
   const state = stateFor(conversationId);
-  if (state.approvals.some((a) => a.status === "pending")) {
-    return { closed: false, reason: "an approval is still waiting" };
-  }
-  if (state.actions.some((a) => a.status === "in_progress")) {
-    return { closed: false, reason: "an action is still open" };
-  }
+  const blocked = unfinishedWork(state);
+  if (blocked) return { closed: false, reason: blocked };
   state.closedAt = new Date().toISOString();
   state.progress.closed ??= state.closedAt;
+  state.closeSuggestion = undefined;
   state.needsAttention = false;
   state.attentionReason = undefined;
+  touch(conversationId);
   return { closed: true };
+}
+
+/**
+ * The agent asks to close, rather than closing.
+ *
+ * What `close_case` does instead while a person has the conversation. Subject
+ * to the same refusal as closing itself — there is no point asking an
+ * operator a question the answer to which would be rejected.
+ */
+export function suggestClose(
+  conversationId: string,
+  reason: string,
+): { suggested: true } | { suggested: false; reason: string } {
+  const state = stateFor(conversationId);
+  const blocked = unfinishedWork(state);
+  if (blocked) return { suggested: false, reason: blocked };
+  state.closeSuggestion = { reason, at: new Date().toISOString() };
+  state.needsAttention = true;
+  state.attentionReason = "Agent thinks this one is done";
+  touch(conversationId);
+  return { suggested: true };
+}
+
+/**
+ * Put a closed case back in play.
+ *
+ * The transcript is untouched — only the closed stamp goes, which is what
+ * moves it out of the Closed bucket. Closing is a judgement, and judgements
+ * get made again when a guest writes back about the same thing.
+ */
+export function reopenCase(conversationId: string): void {
+  const state = stateFor(conversationId);
+  state.closedAt = undefined;
+  delete state.progress.closed;
+  recomputeAttention(state);
+  touch(conversationId);
+}
+
+/** The operator says "not yet". The case stays open and stays theirs. */
+export function dismissCloseSuggestion(conversationId: string): void {
+  const state = stateFor(conversationId);
+  state.closeSuggestion = undefined;
+  recomputeAttention(state);
+  touch(conversationId);
 }
 
 export function clearAgentState(): void {
