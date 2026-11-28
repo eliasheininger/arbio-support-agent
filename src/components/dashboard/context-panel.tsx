@@ -42,8 +42,10 @@ export function ContextPanel({
 }) {
   const { details, resolution, activeActions } = conversation;
 
-  // Only a running task belongs in "needs you". Once it is done it is
-  // history, and history reads better in one place.
+  // Only a task still waiting on a person belongs in "Needs you". Everything
+  // else — what the agent is doing, and anything already finished by either
+  // of them — is just the case history, under "Tasks". A human task that has
+  // been done is not the agent's work, so the heading cannot claim it is.
   const yourTasks = activeActions.filter(
     (action) => action.executor === "human" && action.status === "in_progress",
   );
@@ -87,7 +89,7 @@ export function ContextPanel({
           <Card className={cn(PANEL)}>
             <CardHeader>
               <CardTitle className="text-sm leading-6 font-medium text-label">
-                Agent is handling
+                Tasks
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-2">
