@@ -20,6 +20,7 @@ import {
   searchKnowledge,
 } from "@/lib/arbio/queries";
 
+import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
 import { closeCase } from "../state";
 import {
   asNumber,
@@ -117,6 +118,36 @@ const getBuilding: ToolDefinition = {
         error: "No apartment known yet. Call find_booking first.",
       });
     return result(getPropertyForUnit(unitId) ?? { error: "No building found" });
+  },
+};
+
+const openPlaybook: ToolDefinition = {
+  name: "load_playbook",
+  description: [
+    "Load how Arbio handles this kind of case: who is involved, the order of the steps, and the mistakes this process usually produces. Call it as soon as you can tell what the case is about, before doing anything beyond finding the booking — the steps have an order, and the playbook is what tells you a cleaning partner has to be asked before a late check-out is promised, or that nobody touches a building's heating at night.",
+    "",
+    "Available:",
+    ...PLAYBOOKS.map((entry) => `- ${entry.id}: ${entry.when}`),
+  ].join("\n"),
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      case_type: { type: "string", enum: playbookIds() },
+    },
+    required: ["case_type"],
+  },
+  execute(args) {
+    const id = asString(args.case_type);
+    const playbook = loadPlaybook(id);
+    return result(
+      playbook
+        ? { caseType: id, playbook }
+        : {
+            error: `No playbook called ${id || "(none)"}`,
+            available: playbookIds(),
+          },
+    );
   },
 };
 
@@ -652,6 +683,7 @@ const contactOwner: ToolDefinition = {
 
 export const TOOLS: ToolDefinition[] = [
   findBooking,
+  openPlaybook,
   getApartment,
   getBuilding,
   searchKnowledgeBase,
