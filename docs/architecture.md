@@ -95,5 +95,7 @@ Server-rendered operator UI:
 
 ## Open questions
 
-Tracked as decision records in [`decisions/`](decisions) — database, LLM
-provider, WhatsApp provider, and auth are all still open.
+Tracked as decision records in [`decisions/`](decisions) — the LLM provider
+and auth are still open. Decided so far: the WhatsApp provider, Meta's Cloud
+API (see [`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
+and the database, Supabase (see [`0004`](decisions/0004-supabase-postgres.md)).

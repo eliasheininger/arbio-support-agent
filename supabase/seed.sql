@@ -1,0 +1,4 @@
+-- Seed data for local development (`supabase db reset` runs this after the
+-- migrations). Never applied to the remote project by `supabase db push`.
+--
+-- Empty on purpose for now.

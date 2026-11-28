@@ -63,10 +63,12 @@ execute* or *requires approval*, and the second kind always stops and waits.
 | Language | TypeScript |
 | Styling | [Tailwind CSS v4](https://tailwindcss.com) |
 | Linting | ESLint (`eslint-config-next`) |
+| Database | [Supabase](https://supabase.com) (Postgres 17), schema in [`supabase/`](supabase) |
 | Runtime | Node.js 20+ |
 
-Everything beyond this — database, LLM provider, WhatsApp gateway — is an open
-decision, recorded in [`docs/decisions/`](docs/decisions) as it is made.
+The WhatsApp gateway uses Meta's Cloud API. The LLM provider is still an open
+decision. Decisions are recorded in [`docs/decisions/`](docs/decisions) as they
+are made.
 
 ---
 
@@ -91,6 +93,7 @@ The app runs at [http://localhost:3000](http://localhost:3000).
 | `npm run build` | Production build |
 | `npm start` | Serve the production build |
 | `npm run lint` | Lint with ESLint |
+| `npm run db:*` | Database commands, see [`supabase/README.md`](supabase/README.md) |
 
 ### Environment variables
 
@@ -108,6 +111,7 @@ src/
     page.tsx
     globals.css     # Tailwind entry point + design tokens
 public/             # Static assets
+supabase/           # Database: config, migrations, seed
 docs/               # Architecture, integration notes, decision records
 ```
 
