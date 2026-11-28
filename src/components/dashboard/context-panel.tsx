@@ -29,14 +29,23 @@ const PANEL =
 
 /**
  * The resolution steps read as a checklist, not a numbered route: a dashed
- * ring for work not started, a solid ring for the step in hand, a filled
+ * ring for work not started, a turning arc for the step in hand, a filled
  * check once it is done. Numbers and connecting rails are left off — reading
  * order already carries the sequence, and the rail only drew the eye away
  * from the one line that matters, which is where the ticket has got to.
+ *
+ * The step in hand spins because a ticket can sit on one for minutes: a still
+ * ring says "this is the place", a turning one says the agent is still on it.
+ * The spinner is the ring itself — a darker top edge on a faint circle — so
+ * the marker keeps its 16px box and the rows do not shift when a step moves
+ * on. Under prefers-reduced-motion it stops turning and the darker edge alone
+ * carries the state, which is why the arc is drawn rather than animated into
+ * existence.
  */
 const STEP_MARKER = cn(
   "mt-0.5 size-4 border-[1.5px] border-dashed border-muted-foreground/45 bg-transparent",
-  "data-[state=active]:border-solid data-[state=active]:border-muted-foreground data-[state=active]:bg-transparent",
+  "data-[state=active]:border-solid data-[state=active]:border-muted-foreground/25 data-[state=active]:border-t-foreground data-[state=active]:bg-transparent",
+  "data-[state=active]:motion-safe:animate-spin",
   "data-[state=completed]:border-solid data-[state=completed]:border-primary data-[state=completed]:bg-primary data-[state=completed]:text-primary-foreground",
 );
 
