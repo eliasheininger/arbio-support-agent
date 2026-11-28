@@ -95,7 +95,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   // 4. Persist. Duplicates are expected, not exceptional.
   const fresh: Array<{ message: Message; conversation: Conversation }> = [];
   for (const input of inbound) {
-    const result = recordInbound(input);
+    const result = await recordInbound(input);
     if (result.status === "recorded") {
       fresh.push({ message: result.message, conversation: result.conversation });
     } else {
@@ -104,7 +104,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   for (const status of statuses) {
-    applyDeliveryStatus(status.providerMessageId, status.status, status.error);
+    await applyDeliveryStatus(status.providerMessageId, status.status, status.error);
   }
 
   // 6. Agent turns run after the response. Scheduled before returning, executed

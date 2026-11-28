@@ -66,10 +66,13 @@ The nouns of the system:
 - **Ticket** — an issue with a status, priority, and history.
 - **ApprovalRequest** — a proposed action, its arguments, and its decision.
 
-`Conversation` and `Message` live in `src/lib/conversations/`, today backed by
-an in-memory store that is lost on restart. The rest are not built yet. The
-database is still an open decision, so every caller goes through the store's
-functions rather than touching its data.
+`Conversation` and `Message` live in `src/lib/conversations/`. With
+`DATABASE_URL` set, the store saves every message, inbound and outbound, as a
+row in Supabase's `complaints` table; all rows of one conversation share a
+`conversation_id` UUID the app generates on the tenant's first message.
+Without it, an in-memory store stands in and is lost on restart. Every caller
+goes through the store's functions (`store.ts`) rather than touching the data.
+The rest are not built yet.
 
 ### 4. Dashboard (`src/app/(dashboard)/`)
 
