@@ -14,6 +14,7 @@ interface ChatPanelProps {
   onApprove: (id: string) => void;
   onDecline: (id: string) => void;
   onModeChange: (mode: ConversationMode) => void;
+  onSend: (body: string) => void;
   /** Sits before the title — the conversation-list toggle. */
   headerStart?: ReactNode;
   /** Sits at the far end of the header — the context-panel toggle. */
@@ -42,11 +43,23 @@ export function ChatPanel({
   onApprove,
   onDecline,
   onModeChange,
+  onSend,
   headerStart,
   headerEnd,
 }: ChatPanelProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef<HTMLDivElement>(null);
   const [pinnedHeight, setPinnedHeight] = useState(0);
+
+  // Follow the conversation. A message that arrives below the fold — the
+  // operator's own reply most of all — may as well not have been sent.
+  const messageCount = conversation.messages.length;
+  useEffect(() => {
+    const viewport = panelRef.current?.querySelector(
+      '[data-slot="scroll-area-viewport"]',
+    );
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  }, [messageCount, conversation.id]);
 
   // The pinned stack overlays the thread, and its height changes with the
   // approval card (present or not, one line of rationale or three). Measure it
@@ -56,17 +69,24 @@ export function ChatPanel({
   useEffect(() => {
     const node = pinnedRef.current;
     if (!node) return;
-    const observer = new ResizeObserver(() => setPinnedHeight(node.offsetHeight));
+    const observer = new ResizeObserver(() =>
+      setPinnedHeight(node.offsetHeight),
+    );
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col rounded-md border border-border bg-card">
+    <div
+      ref={panelRef}
+      className="relative flex h-full min-h-0 flex-col rounded-md border border-border bg-card"
+    >
       <header className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-2">
         {headerStart}
         <h1 className="text-xl leading-6 font-medium">Live Chat</h1>
-        {headerEnd && <div className="ml-auto flex items-center">{headerEnd}</div>}
+        {headerEnd && (
+          <div className="ml-auto flex items-center">{headerEnd}</div>
+        )}
       </header>
 
       <ScrollArea
@@ -105,7 +125,11 @@ export function ChatPanel({
             </div>
           )}
           <div className="pointer-events-auto">
-            <Composer mode={conversation.mode} onModeChange={onModeChange} />
+            <Composer
+              mode={conversation.mode}
+              onModeChange={onModeChange}
+              onSend={onSend}
+            />
           </div>
         </div>
       </div>

@@ -7,6 +7,7 @@ import {
   MessageContent,
   MessageFooter,
   MessageGroup,
+  MessageHeader,
 } from "@/components/ui/message";
 import type { Message } from "@/lib/domain/types";
 import { timeOf } from "@/lib/time";
@@ -20,6 +21,11 @@ export function MessageThread({ messages }: { messages: Message[] }) {
         return (
           <MessageRow key={message.id} align={align}>
             <MessageContent className="gap-1">
+              {message.author === "operator" && (
+                <MessageHeader className="px-0 text-[10px] text-timestamp">
+                  You
+                </MessageHeader>
+              )}
               {message.kind === "text" ? (
                 <Bubble
                   align={align}
@@ -42,7 +48,13 @@ export function MessageThread({ messages }: { messages: Message[] }) {
                 />
               )}
               <MessageFooter className="px-0 text-[10px] font-normal text-timestamp">
-                {timeOf(message.sentAt)}
+                {message.status === "failed" ? (
+                  <span className="text-destructive">
+                    Not delivered · {timeOf(message.sentAt)}
+                  </span>
+                ) : (
+                  timeOf(message.sentAt)
+                )}
               </MessageFooter>
             </MessageContent>
           </MessageRow>

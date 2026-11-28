@@ -298,6 +298,85 @@ export function Workspace({
     [decide],
   );
 
+  const setMessageStatus = useCallback(
+    (
+      conversationId: string,
+      messageId: string,
+      status: NonNullable<Message["status"]>,
+    ) => {
+      setOutcomes((current) => {
+        const previous = current[conversationId];
+        if (!previous) return current;
+        return {
+          ...current,
+          [conversationId]: {
+            ...previous,
+            messages: previous.messages.map((message) =>
+              message.id === messageId ? { ...message, status } : message,
+            ),
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  /**
+   * An operator writing to the guest themselves.
+   *
+   * The message goes into the transcript straight away so the screen stays
+   * responsive, then the gateway call catches up. Seeded conversations have no
+   * `waId` — the gateway has never heard of them — so for those the send stops
+   * at the transcript rather than posting a request that can only 409.
+   */
+  const sendMessage = useCallback(
+    (body: string) => {
+      const conversation = selected;
+      const sentAt = localTimestamp();
+      const messageId = `operator-${sentAt}-${body.length}`;
+
+      const message: Message = {
+        id: messageId,
+        kind: "text",
+        author: "operator",
+        body,
+        sentAt,
+        status: conversation.waId ? "sending" : "sent",
+      };
+
+      setOutcomes((current) => {
+        const previous = current[conversation.id] ?? {
+          messages: [],
+          actions: [],
+        };
+        return {
+          ...current,
+          [conversation.id]: {
+            ...previous,
+            messages: [...previous.messages, message],
+          },
+        };
+      });
+
+      if (!conversation.waId) return;
+
+      void fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ waId: conversation.waId, body }),
+      })
+        .then((response) =>
+          setMessageStatus(
+            conversation.id,
+            messageId,
+            response.ok ? "sent" : "failed",
+          ),
+        )
+        .catch(() => setMessageStatus(conversation.id, messageId, "failed"));
+    },
+    [selected, setMessageStatus],
+  );
+
   return (
     <ResizablePanelGroup
       orientation="horizontal"
@@ -332,6 +411,7 @@ export function Workspace({
               if (selected.approval) approve(selected, selected.approval);
             }}
             onDecline={(id) => decide(id, "declined")}
+            onSend={sendMessage}
             onModeChange={(mode) =>
               setModes((current) => ({ ...current, [selected.id]: mode }))
             }

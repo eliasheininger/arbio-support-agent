@@ -16,6 +16,7 @@ import type { ConversationMode } from "@/lib/domain/types";
 interface ComposerProps {
   mode: ConversationMode;
   onModeChange: (mode: ConversationMode) => void;
+  onSend: (body: string) => void;
 }
 
 /**
@@ -26,24 +27,44 @@ interface ComposerProps {
  * the toolbar row as part of the control. Styling those by hand is what made
  * the corners and focus state come out wrong.
  */
-export function Composer({ mode, onModeChange }: ComposerProps) {
+export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
   const [draft, setDraft] = useState("");
   const placeholder =
     mode === "auto"
       ? "Write a message to intervene"
       : "Write a message to the guest";
 
+  const canSend = draft.trim().length > 0;
+
+  function send() {
+    if (!canSend) return;
+    onSend(draft.trim());
+    setDraft("");
+  }
+
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        setDraft("");
+        send();
       }}
     >
       <InputGroup className="rounded-lg bg-card/75 backdrop-blur-md">
         <InputGroupTextarea
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter sends, Shift+Enter writes a new line — what anyone coming
+            // from a chat client expects. IME composition must not send.
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              send();
+            }
+          }}
           placeholder={placeholder}
           aria-label={placeholder}
           className="min-h-9 text-xs leading-[18px]"
@@ -58,7 +79,8 @@ export function Composer({ mode, onModeChange }: ComposerProps) {
               type="submit"
               size="icon-sm"
               aria-label="Send message"
-              className="rounded-full bg-foreground text-background hover:bg-foreground/90"
+              disabled={!canSend}
+              className="rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-40"
             >
               <ArrowUp className="size-4" />
             </InputGroupButton>

@@ -22,6 +22,13 @@ interface MessageBase {
   author: MessageAuthor;
   /** ISO 8601. Rendered as a local time next to the bubble. */
   sentAt: string;
+  /**
+   * Delivery state for messages we sent. Absent on inbound ones, and on
+   * seeded history where it would be noise. A failure is shown rather than
+   * swallowed — an operator who thinks they replied and did not is the worst
+   * outcome this screen can produce.
+   */
+  status?: "sending" | "sent" | "failed";
 }
 
 export interface TextMessage extends MessageBase {
@@ -130,6 +137,12 @@ export interface ConversationDetails {
 
 export interface Conversation {
   id: string;
+  /**
+   * The tenant's WhatsApp id, once this conversation is backed by the real
+   * store. Absent on seeded fixtures, which is what keeps the dashboard from
+   * posting to the gateway for a conversation the gateway has never seen.
+   */
+  waId?: string;
   title: string;
   status: ConversationStatus;
   /** Drives the blue dot in the navigation. */
