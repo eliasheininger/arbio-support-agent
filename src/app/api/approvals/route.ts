@@ -10,7 +10,16 @@
 
 import type { NextRequest } from "next/server";
 
-import { decideApproval, findApproval } from "@/lib/agent/state";
+import {
+  completeAction,
+  decideApproval,
+  findApproval,
+} from "@/lib/agent/state";
+import { snapshotNow } from "@/lib/arbio/data";
+import {
+  findReservationsByPhone,
+  getAccessCodesForReservation,
+} from "@/lib/arbio/queries";
 import { getConversation } from "@/lib/conversations/store";
 import { sendText } from "@/lib/whatsapp";
 
@@ -65,6 +74,59 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (!sent.ok) {
       console.error(
         `[approvals] telling ${conversation.waId} failed (${sent.code}): ${sent.error}`,
+      );
+    }
+  }
+
+  // Some approvals are the work, not a plan for it. Sending a door code is
+  // one message — the gate existed because anyone can claim to be the guest,
+  // and once a human has said yes there is nothing left to arrange. Leaving
+  // it "in progress" would strand the guest in the stairwell.
+  if (
+    conversation &&
+    decision === "approved" &&
+    outcome.action?.action === "request_access_code"
+  ) {
+    const reservation = findReservationsByPhone(conversation.waId)[0];
+    const codes = reservation
+      ? getAccessCodesForReservation(reservation.reservationId)
+      : [];
+    // Pick by the window the code is actually good for, not by its status
+    // label: the dataset marks a code "scheduled" right up until check-in, so
+    // matching on "active" finds nothing and quietly falls through to
+    // whichever code happens to be first.
+    const now = snapshotNow().getTime();
+    const valid = codes.filter((code) => {
+      const from = code.validFrom
+        ? new Date(code.validFrom).getTime()
+        : -Infinity;
+      const until = code.validUntil
+        ? new Date(code.validUntil).getTime()
+        : Infinity;
+      return now >= from && now <= until;
+    });
+    const usable = valid[0] ?? codes[0];
+
+    if (usable?.code) {
+      const sent = await sendText({
+        waId: conversation.waId,
+        body: `Your code is ${usable.code}. Enter it on the keypad and press the check mark.`,
+        author: "agent",
+      });
+      completeAction(
+        outcome.action.id,
+        sent.ok
+          ? "Code sent to the guest."
+          : "Could not send the code to the guest.",
+        sent.ok ? "done" : "failed",
+      );
+    } else {
+      completeAction(
+        outcome.action.id,
+        codes.length === 0
+          ? "No access code on file for this booking — it has to be arranged another way."
+          : "A code exists but is not valid yet or has expired — check the dates.",
+        "failed",
       );
     }
   }
