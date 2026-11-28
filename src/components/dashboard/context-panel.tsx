@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   CalendarDays,
   Check,
+  PhoneCall,
   House,
   TriangleAlert,
   UserRound,
@@ -42,6 +43,16 @@ export function ContextPanel({
 }) {
   const { details, resolution, activeActions } = conversation;
 
+  // Only a running task belongs in "needs you". Once it is done it is
+  // history, and history reads better in one place.
+  const yourTasks = activeActions.filter(
+    (action) => action.executor === "human" && action.status === "in_progress",
+  );
+  const agentWork = activeActions.filter(
+    (action) =>
+      !(action.executor === "human" && action.status === "in_progress"),
+  );
+
   // The step in progress is the first one not yet done; once every step is
   // done the active marker sits past the end so nothing is highlighted.
   const firstPending = resolution.findIndex((step) => !step.done);
@@ -51,15 +62,38 @@ export function ContextPanel({
   return (
     <ScrollArea className="h-full">
       <div className="flex flex-col gap-4 py-5 pr-6 pl-3">
-        {activeActions.length > 0 && (
-          <Card className={cn(PANEL)}>
+        {/* Work waiting on a person is not the same as work in flight, and
+            drawing them the same way is how a to-do gets mistaken for a
+            progress bar and nobody picks up the phone. */}
+        {yourTasks.length > 0 && (
+          <Card className={cn(PANEL, "border-unread/40 bg-unread/[0.04]")}>
             <CardHeader>
-              <CardTitle className="text-sm leading-6 font-medium text-label">
-                Ongoing Action
+              <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium">
+                <PhoneCall aria-hidden className="size-3.5 text-unread" />
+                Needs you
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
-              {activeActions.map((action) => (
+              {yourTasks.map((action) => (
+                <ActionRow
+                  key={action.id}
+                  action={action}
+                  onComplete={onCompleteAction}
+                />
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
+        {agentWork.length > 0 && (
+          <Card className={cn(PANEL)}>
+            <CardHeader>
+              <CardTitle className="text-sm leading-6 font-medium text-label">
+                Agent is handling
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              {agentWork.map((action) => (
                 <ActionRow
                   key={action.id}
                   action={action}
@@ -219,6 +253,14 @@ function ActionRow({
             {action.detail}
           </p>
         )}
+        {action.contact && isRunning && (
+          <a
+            href={`${action.channel === "email" ? "mailto" : "tel"}:${action.contact}`}
+            className="text-sm font-medium text-unread underline-offset-2 hover:underline"
+          >
+            {action.contact}
+          </a>
+        )}
         {action.update && (
           <p className="mt-1.5 rounded-md bg-muted px-2 py-1.5 text-sm">
             {action.update}
@@ -230,10 +272,17 @@ function ActionRow({
             : `${failed ? "Failed" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
         </p>
 
-        {/* Nothing in the system can discover that the plumber said 16:00.
-            Whoever found out records it, the guest is told in those words,
-            and the action stops pulsing. */}
-        {isRunning && (
+        {/* Only whoever did the work can say how it went. Asking an operator
+            to type the reply to an email the agent sent would contradict the
+            whole point of saying the agent is handling it. */}
+        {isRunning && action.executor === "agent" && (
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            Waiting for a reply. The agent sent this and will read the answer —
+            no inbox is connected yet, so nothing will arrive.
+          </p>
+        )}
+
+        {isRunning && action.executor === "human" && (
           <form
             className="mt-2 flex items-center gap-1.5"
             onSubmit={(event) => {
@@ -247,7 +296,7 @@ function ActionRow({
             <Input
               value={outcome}
               onChange={(event) => setOutcome(event.target.value)}
-              placeholder="What came back?"
+              placeholder="What did they say?"
               aria-label={`Outcome of: ${action.label}`}
               className="h-7 text-xs"
             />

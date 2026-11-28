@@ -32,7 +32,8 @@ export interface StoredApproval {
   subject: string;
   title: string;
   rationale: string;
-  party?: { name: string; detail?: string };
+  party?: { name: string; detail?: string; contact?: string };
+  channel?: "phone" | "email";
   facts: ApprovalFact[];
   status: ApprovalStatus;
   createdAt: string;
@@ -41,13 +42,33 @@ export interface StoredApproval {
 
 export type ActionStatus = "in_progress" | "done" | "failed";
 
+/**
+ * Who is actually doing the work.
+ *
+ * The agent can send an email and read the reply. It cannot make a phone
+ * call, and in this business a call is often the faster answer. So an
+ * approved action is either something being handled or a job on somebody's
+ * desk — and the dashboard must not draw those the same way.
+ */
+export type ActionExecutor = "agent" | "human";
+
 export interface StoredAction {
   id: string;
   conversationId: string;
   action: string;
+  executor: ActionExecutor;
+  channel?: "phone" | "email";
+  /** The number to ring, or the address written to. */
+  contact?: string;
   label: string;
   outcomeLabel?: string;
   detail?: string;
+  /**
+   * How this is described to the guest. Separate from `label`, which became
+   * an instruction to the operator once human tasks existed — reusing one as
+   * the other is how a guest gets told "Call the heating engineer for you".
+   */
+  guestLine?: string;
   update?: string;
   status: ActionStatus;
   startedAt: string;
@@ -100,7 +121,8 @@ export function createApproval(input: {
   subject: string;
   title: string;
   rationale: string;
-  party?: { name: string; detail?: string };
+  party?: { name: string; detail?: string; contact?: string };
+  channel?: "phone" | "email";
   facts: ApprovalFact[];
 }): StoredApproval {
   const state = stateFor(input.conversationId);
@@ -150,19 +172,30 @@ export function decideApproval(
   approval.decidedAt = new Date().toISOString();
 
   const state = stateFor(approval.conversationId);
-  const stillWaiting = state.approvals.some((a) => a.status === "pending");
-  state.needsAttention = stillWaiting;
-  state.attentionReason = stillWaiting ? state.attentionReason : undefined;
+  const openApproval = state.approvals.some((a) => a.status === "pending");
+  const openTask = state.actions.some(
+    (a) => a.executor === "human" && a.status === "in_progress",
+  );
+  state.needsAttention = openApproval || openTask;
+  if (!state.needsAttention) state.attentionReason = undefined;
 
   if (decision === "declined") return { approval };
 
   const subject = approval.subject.toLowerCase();
+  // A call is work for a person; everything else the agent carries out.
+  const executor: ActionExecutor =
+    approval.channel === "phone" ? "human" : "agent";
+  const labels = labelFor(approval.action, subject, executor);
   const action: StoredAction = {
     id: randomUUID(),
     conversationId: approval.conversationId,
     action: approval.action,
-    label: labelFor(approval.action, subject).running,
-    outcomeLabel: labelFor(approval.action, subject).done,
+    executor,
+    channel: approval.channel,
+    contact: approval.party?.contact,
+    label: labels.running,
+    outcomeLabel: labels.done,
+    guestLine: labels.guest,
     detail: approval.party
       ? [approval.party.name, approval.party.detail].filter(Boolean).join(" · ")
       : undefined,
@@ -170,29 +203,102 @@ export function decideApproval(
     startedAt: new Date().toISOString(),
   };
   state.actions.push(action);
+
+  // Approving a call does not take it off the operator's plate — it puts it
+  // on. The conversation stays flagged until somebody has actually rung.
+  if (executor === "human") {
+    state.needsAttention = true;
+    state.attentionReason = labels.running;
+  }
+
   return { approval, action };
+}
+
+/** What the guest is told. Describes, never instructs, and promises nothing. */
+function guestLineFor(action: string, subject: string): string {
+  switch (action) {
+    case "dispatch_vendor":
+      return `We are arranging a ${subject} for you`;
+    case "offer_compensation":
+      return `We are arranging the ${subject}`;
+    case "request_access_code":
+      return `We are sending you the ${subject}`;
+    case "offer_move":
+      return "We are arranging another apartment for you";
+    case "change_booking":
+      return `We are arranging the ${subject}`;
+    case "contact_owner":
+      return "We are speaking to the owner";
+    default:
+      return "We are working on this";
+  }
 }
 
 /** Plain wording per tool, rather than one phrase bent to fit all of them. */
 function labelFor(
   action: string,
   subject: string,
-): { running: string; done: string } {
+  executor: ActionExecutor,
+): { running: string; done: string; guest: string } {
+  const guest = guestLineFor(action, subject);
+
+  // A human task reads as an instruction, not a status: "Call the plumber"
+  // tells an operator what to do, where "Contacting plumber" tells them to
+  // wait for something nobody is doing.
+  if (executor === "human") {
+    switch (action) {
+      case "dispatch_vendor":
+        return {
+          running: `Call the ${subject}`,
+          done: `Called the ${subject}`,
+          guest,
+        };
+      case "contact_owner":
+        return { running: "Call the owner", done: "Called the owner", guest };
+      default:
+        return {
+          running: `Handle the ${subject}`,
+          done: `${subject} handled`,
+          guest,
+        };
+    }
+  }
+
   switch (action) {
     case "dispatch_vendor":
-      return { running: `Contacting ${subject}`, done: `Contacted ${subject}` };
+      return {
+        running: `Emailed ${subject}`,
+        done: `Contacted ${subject}`,
+        guest,
+      };
     case "offer_compensation":
-      return { running: `Arranging ${subject}`, done: `${subject} arranged` };
+      return {
+        running: `Arranging ${subject}`,
+        done: `${subject} arranged`,
+        guest,
+      };
     case "request_access_code":
-      return { running: `Sending the ${subject}`, done: `Sent the ${subject}` };
+      return {
+        running: `Sending the ${subject}`,
+        done: `Sent the ${subject}`,
+        guest,
+      };
     case "offer_move":
-      return { running: "Arranging a move", done: "Move arranged" };
+      return { running: "Arranging a move", done: "Move arranged", guest };
     case "change_booking":
-      return { running: `Arranging a ${subject}`, done: `${subject} arranged` };
+      return {
+        running: `Arranging a ${subject}`,
+        done: `${subject} arranged`,
+        guest,
+      };
     case "contact_owner":
-      return { running: "Contacting the owner", done: "Owner contacted" };
+      return { running: "Emailed the owner", done: "Owner replied", guest };
     default:
-      return { running: `Working on ${subject}`, done: `${subject} done` };
+      return {
+        running: `Working on ${subject}`,
+        done: `${subject} done`,
+        guest,
+      };
   }
 }
 
@@ -215,6 +321,16 @@ export function completeAction(
     action.status = status;
     action.update = update;
     action.completedAt = new Date().toISOString();
+
+    // The flag answers "does a person still have to do something here?", so
+    // it has to account for both open approvals and open human tasks.
+    const openApproval = state.approvals.some((a) => a.status === "pending");
+    const openTask = state.actions.some(
+      (a) => a.executor === "human" && a.status === "in_progress",
+    );
+    state.needsAttention = openApproval || openTask;
+    if (!state.needsAttention) state.attentionReason = undefined;
+
     return action;
   }
   return undefined;

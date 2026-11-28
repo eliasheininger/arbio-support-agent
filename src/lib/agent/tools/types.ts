@@ -45,7 +45,16 @@ export interface ApprovalProposal {
    * Omitted for actions that involve nobody, such as a refund, and the card
    * then leaves the row out rather than showing an empty avatar.
    */
-  party?: { name: string; detail?: string };
+  party?: { name: string; detail?: string; contact?: string };
+  /**
+   * How the party would be reached, when that is a choice.
+   *
+   * It decides who does the work. An email the agent can send itself; a phone
+   * call needs a person. It also decides how fast an answer comes: the brief
+   * has Kowalczyk answering a call the same day and an owner's inbox replying
+   * "out of office until Monday".
+   */
+  channel?: "phone" | "email";
   /** The table on the card. Cost, timing, who, where. */
   facts: { label: string; value: string }[];
 }

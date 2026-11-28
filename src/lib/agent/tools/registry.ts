@@ -30,6 +30,24 @@ import {
 
 const result = (output: unknown): ToolOutcome => ({ kind: "result", output });
 
+/**
+ * The number or address for a named vendor, team or owner.
+ *
+ * Put on the approval so the operator does not have to go and look it up,
+ * and so a phone task can be dialled straight from the card.
+ */
+function contactFor(
+  name: string,
+  channel: "phone" | "email",
+): string | undefined {
+  const person = findPeople(name, 1)[0];
+  const contacts = (person?.contacts ?? []) as {
+    type?: string;
+    value?: string;
+  }[];
+  return contacts.find((contact) => contact.type === channel)?.value;
+}
+
 /** Most tools act on the flat the guest is staying in. */
 function unitIdFrom(args: Record<string, unknown>, context: ToolContext) {
   return asString(args.unitId) || context.unitId || "";
@@ -246,6 +264,12 @@ const escalate: ToolDefinition = {
     properties: {
       reason: { type: "string" },
       urgency: { type: "string", enum: ["urgent", "high", "medium", "low"] },
+      channel: {
+        type: "string",
+        enum: ["phone", "email"],
+        description:
+          "How to reach them, and it matters. A call usually gets an answer the same day but a person has to make it. An email is free and the reply may not come until the next working day. Choose phone when the guest cannot wait.",
+      },
     },
     required: ["reason", "urgency"],
   },
@@ -280,6 +304,12 @@ const dispatchVendor: ToolDefinition = {
         description: "What is wrong and what was already tried.",
       },
       urgency: { type: "string", enum: ["urgent", "high", "medium", "low"] },
+      channel: {
+        type: "string",
+        enum: ["phone", "email"],
+        description:
+          "How to reach them, and it decides who does the work. A call usually gets an answer the same day, but a person has to make it. An email the agent sends itself, and the reply may not come until the next working day. Choose phone when the guest cannot wait.",
+      },
       vendorName: {
         type: "string",
         description: "If find_team_or_vendor named one.",
@@ -289,24 +319,41 @@ const dispatchVendor: ToolDefinition = {
         description: "If known, e.g. '180 EUR call-out plus hours'.",
       },
     },
-    required: ["trade", "reason", "urgency"],
+    required: ["trade", "reason", "urgency", "channel"],
   },
   execute(args) {
     const trade = asString(args.trade, "Technician");
+    const vendorName = asString(args.vendorName);
+    const channel = args.channel === "email" ? "email" : "phone";
+    const contact = vendorName ? contactFor(vendorName, channel) : undefined;
+
     return {
       kind: "needs_approval",
       proposal: {
         action: "dispatch_vendor",
         subject: trade,
-        title: `Agent wants to contact "${trade}"`,
+        title:
+          channel === "phone"
+            ? `Someone needs to call a ${trade.toLowerCase()}`
+            : `Agent wants to email a ${trade.toLowerCase()}`,
         rationale: asString(args.reason),
+        channel,
         party: {
-          name: asString(args.vendorName, trade),
-          detail: asString(args.vendorName) ? trade : "No vendor chosen yet",
+          name: vendorName || trade,
+          detail: vendorName ? trade : "No vendor chosen yet",
+          contact,
         },
         facts: [
           { label: "Urgency", value: asString(args.urgency, "medium") },
           { label: "Price", value: asString(args.estimatedCost, "On Request") },
+          {
+            label: channel === "phone" ? "You call" : "Agent emails",
+            value:
+              contact ??
+              (channel === "phone"
+                ? "No number on file"
+                : "No address on file"),
+          },
         ],
       },
     };

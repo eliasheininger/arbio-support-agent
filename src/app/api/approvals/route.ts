@@ -55,7 +55,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (conversation && decision === "approved" && outcome.action) {
     // Say what is happening, and nothing more. No time, no cost — those are
     // only relayed once whoever is doing the work has confirmed them.
-    const body = `${outcome.action.label} for you now — I will confirm as soon as it is arranged.`;
+    const body = `${outcome.action.guestLine ?? "We are working on this"} — I will confirm as soon as it is arranged.`;
     const sent = await sendText({
       waId: conversation.waId,
       body: body.charAt(0).toUpperCase() + body.slice(1),

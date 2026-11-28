@@ -120,6 +120,7 @@ function toApproval(
     title: pending.title,
     rationale: pending.rationale,
     party: pending.party,
+    channel: pending.channel,
     facts: pending.facts,
     status: "pending",
   };
@@ -129,6 +130,9 @@ function toActiveActions(agent: AgentState | undefined): ActiveAction[] {
   return (agent?.actions ?? []).map((action) => ({
     id: action.id,
     action: action.action,
+    executor: action.executor,
+    channel: action.channel,
+    contact: action.contact,
     label: action.label,
     outcomeLabel: action.outcomeLabel,
     detail: action.detail,

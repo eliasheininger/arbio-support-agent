@@ -59,7 +59,10 @@ export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
         // element — meant for a disabled control, but the disabled send
         // button triggers it and washes out the whole composer. The input
         // itself is never disabled, so opt out.
-        className="rounded-lg border-0 bg-muted/75 backdrop-blur-md has-disabled:bg-muted/75 has-disabled:opacity-100 dark:bg-muted/75 dark:has-disabled:bg-muted/75"
+        //
+        // No focus ring either: the caret already shows where typing goes,
+        // and the ring around a box this size reads as an error state.
+        className="rounded-lg border-0 bg-muted/75 backdrop-blur-md has-disabled:bg-muted/75 has-disabled:opacity-100 has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-muted/75 dark:has-disabled:bg-muted/75"
       >
         <InputGroupTextarea
           value={draft}
@@ -78,7 +81,12 @@ export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
           }}
           placeholder={placeholder}
           aria-label={placeholder}
-          className="min-h-14 text-xs leading-[18px]"
+          // px-4.5 lines the text up with the paperclip below it: the
+          // toolbar's own px-2.5 plus the 7px the icon-sm button leaves
+          // around its 18px icon. pt-3.5 gives the first line the same
+          // breathing room from the top edge that the icon has from the
+          // bottom one.
+          className="min-h-14 px-4.5 pt-3.5 text-xs leading-[18px]"
         />
         <InputGroupAddon align="block-end" className="gap-2">
           <InputGroupButton size="icon-sm" aria-label="Attach file">

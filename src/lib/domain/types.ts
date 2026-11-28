@@ -82,8 +82,12 @@ export interface ApprovalRequest {
     name: string;
     /** A second line: "4.8 km away", "out of office until Monday". */
     detail?: string;
+    /** The number to ring or the address to write to. */
+    contact?: string;
     avatarUrl?: string;
   };
+  /** Set when reaching the party is a choice, because it decides who acts. */
+  channel?: "phone" | "email";
   facts: ApprovalFact[];
   status: "pending" | "approved" | "declined";
 }
@@ -97,10 +101,23 @@ export interface ApprovalRequest {
  */
 export type ActiveActionStatus = "in_progress" | "done" | "failed";
 
+/**
+ * Who has to do the work.
+ *
+ * `agent` means it is being handled and the operator waits. `human` means it
+ * is on their desk — a call nobody but a person can make. The two are drawn
+ * differently, because "in progress" and "your move" are not the same thing.
+ */
+export type ActionExecutor = "agent" | "human";
+
 export interface ActiveAction {
   id: string;
   /** The tool that was approved, e.g. `request_vendor`. */
   action: string;
+  executor: ActionExecutor;
+  channel?: "phone" | "email";
+  /** The number to ring, or the address written to. */
+  contact?: string;
   /** Operator-facing line while it runs, e.g. "Contacting plumber". */
   label: string;
   /**
