@@ -15,7 +15,6 @@ import {
   StepperIndicator,
   StepperItem,
   StepperNav,
-  StepperSeparator,
   StepperTitle,
 } from "@/components/reui/stepper";
 import { Button } from "@/components/ui/button";
@@ -27,6 +26,24 @@ import { timeOf } from "@/lib/time";
 
 const PANEL =
   "rounded-md border border-border bg-card ring-0 gap-3 [--card-spacing:--spacing(4.5)]";
+
+/**
+ * The resolution steps read as a checklist, not a numbered route: a dashed
+ * ring for work not started, a solid ring for the step in hand, a filled
+ * check once it is done. Numbers and connecting rails are left off — reading
+ * order already carries the sequence, and the rail only drew the eye away
+ * from the one line that matters, which is where the ticket has got to.
+ */
+const STEP_MARKER = cn(
+  "mt-0.5 size-4 border-[1.5px] border-dashed border-muted-foreground/45 bg-transparent",
+  "data-[state=active]:border-solid data-[state=active]:border-muted-foreground data-[state=active]:bg-transparent",
+  "data-[state=completed]:border-solid data-[state=completed]:border-primary data-[state=completed]:bg-primary data-[state=completed]:text-primary-foreground",
+);
+
+const STEP_LABEL = cn(
+  "text-left text-sm leading-5 font-normal text-muted-foreground",
+  "data-[state=active]:text-foreground",
+);
 
 /**
  * The right pane: what the operator needs to judge the conversation without
@@ -139,11 +156,12 @@ export function ContextPanel({
             <Stepper
               value={activeStep}
               orientation="vertical"
-              indicators={{ completed: <Check className="size-3.5" /> }}
+              indicators={{
+                completed: <Check className="size-2.5" strokeWidth={3.5} />,
+              }}
             >
-              <StepperNav>
+              <StepperNav className="w-full gap-0.5">
                 {resolution.map((step, index) => {
-                  const isLast = index === resolution.length - 1;
                   const state = step.done
                     ? "done"
                     : index + 1 === activeStep
@@ -155,22 +173,17 @@ export function ContextPanel({
                       key={step.id}
                       step={index + 1}
                       completed={step.done}
-                      className="relative items-start not-last:flex-1"
+                      className="items-start"
                     >
                       {/* Read-only: no StepperTrigger, so the ticket drives
                           the state rather than a click. */}
-                      <div className="flex items-start gap-2.5 pb-5 last:pb-0">
-                        <StepperIndicator className="size-5 text-[10px]">
-                          {index + 1}
-                        </StepperIndicator>
-                        <StepperTitle className="mt-0.5 text-left text-sm">
+                      <div className="flex items-start gap-2.5 py-1">
+                        <StepperIndicator className={STEP_MARKER} />
+                        <StepperTitle className={STEP_LABEL}>
                           {step.label}
                           <span className="sr-only"> ({state})</span>
                         </StepperTitle>
                       </div>
-                      {!isLast && (
-                        <StepperSeparator className="absolute inset-y-0 top-6 left-2.5 -order-1 m-0 -translate-x-1/2 bg-border group-data-[state=completed]/step:bg-primary group-data-[orientation=vertical]/stepper-nav:h-[calc(100%-1.75rem)]" />
-                      )}
                     </StepperItem>
                   );
                 })}
