@@ -328,6 +328,24 @@ export function Workspace({
     });
   }, []);
 
+  /**
+   * Take an action the agent was waiting on onto a person's desk.
+   *
+   * The agent sent an email and is waiting to read the answer. When the
+   * answer does not come, somebody has to chase it — this is that move. The
+   * next poll brings it back as a human task under "Needs you", with the
+   * outcome box on it.
+   */
+  const takeOverAction = useCallback((actionId: string) => {
+    void fetch("/api/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actionId, takeOver: true }),
+    }).catch((cause) => {
+      console.error("[dashboard] taking the action over failed", cause);
+    });
+  }, []);
+
   const setMessageStatus = useCallback(
     (
       conversationId: string,
@@ -476,6 +494,7 @@ export function Workspace({
             <ContextPanel
               conversation={selected}
               onCompleteAction={completeAction}
+              onTakeOverAction={takeOverAction}
             />
           </ResizablePanel>
         </>

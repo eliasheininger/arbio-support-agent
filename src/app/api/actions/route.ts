@@ -13,7 +13,12 @@
 
 import type { NextRequest } from "next/server";
 
-import { completeAction, findAction, markProgress } from "@/lib/agent/state";
+import {
+  completeAction,
+  findAction,
+  markProgress,
+  takeOverAction,
+} from "@/lib/agent/state";
 import { getConversation } from "@/lib/conversations/store";
 import { sendText } from "@/lib/whatsapp";
 
@@ -22,6 +27,8 @@ interface CompleteBody {
   update?: unknown;
   status?: unknown;
   notifyGuest?: unknown;
+  /** Move an action the agent was waiting on onto a person's desk. */
+  takeOver?: unknown;
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -40,6 +47,18 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!actionId) {
     return Response.json({ error: "actionId is required" }, { status: 400 });
   }
+
+  // Taking over is not an outcome, so it is handled before the outcome is
+  // demanded: the operator is saying "I will chase this", not "here is what
+  // they said". The guest is told nothing — from their side nothing changed.
+  if (body.takeOver === true) {
+    const taken = takeOverAction(actionId);
+    if (!taken) {
+      return Response.json({ error: "no such action" }, { status: 404 });
+    }
+    return Response.json({ action: taken });
+  }
+
   if (!update) {
     return Response.json(
       { error: "update is required — the outcome is the point" },

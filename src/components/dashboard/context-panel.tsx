@@ -36,9 +36,11 @@ const PANEL =
 export function ContextPanel({
   conversation,
   onCompleteAction,
+  onTakeOverAction,
 }: {
   conversation: Conversation;
   onCompleteAction: (actionId: string, update: string) => void;
+  onTakeOverAction: (actionId: string) => void;
 }) {
   const { details, resolution, activeActions } = conversation;
 
@@ -79,6 +81,7 @@ export function ContextPanel({
                   key={action.id}
                   action={action}
                   onComplete={onCompleteAction}
+                  onTakeOver={onTakeOverAction}
                 />
               ))}
             </CardContent>
@@ -98,6 +101,7 @@ export function ContextPanel({
                   key={action.id}
                   action={action}
                   onComplete={onCompleteAction}
+                  onTakeOver={onTakeOverAction}
                 />
               ))}
             </CardContent>
@@ -213,9 +217,11 @@ function DetailRow({
 function ActionRow({
   action,
   onComplete,
+  onTakeOver,
 }: {
   action: ActiveAction;
   onComplete: (actionId: string, update: string) => void;
+  onTakeOver: (actionId: string) => void;
 }) {
   const [outcome, setOutcome] = React.useState("");
   const isRunning = action.status === "in_progress";
@@ -275,14 +281,26 @@ function ActionRow({
             : `${failed ? "Failed" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
         </p>
 
-        {/* Only whoever did the work can say how it went. Asking an operator
-            to type the reply to an email the agent sent would contradict the
-            whole point of saying the agent is handling it. */}
+        {/* Whoever did the work says how it went, so the agent's own jobs do
+            not ask the operator to type a reply they never read. But waiting
+            cannot be the only ending available: an email nobody answers would
+            pulse here forever. Taking it over makes it a person's job, and it
+            moves itself up into "Needs you". */}
         {isRunning && action.executor === "agent" && (
-          <p className="mt-1.5 text-xs text-muted-foreground">
-            Waiting for a reply. The agent sent this and will read the answer —
-            no inbox is connected yet, so nothing will arrive.
-          </p>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Waiting for a reply to read.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0 text-xs"
+              onClick={() => onTakeOver(action.id)}
+            >
+              Take over
+            </Button>
+          </div>
         )}
 
         {isRunning && action.executor === "human" && (

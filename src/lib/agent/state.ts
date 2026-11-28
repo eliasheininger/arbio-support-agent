@@ -404,6 +404,52 @@ export function completeAction(
   return undefined;
 }
 
+/**
+ * A person takes over work the agent was waiting on.
+ *
+ * An agent action is waiting for something outside the system: a vendor
+ * replying to an email. That has two honest endings — the reply arrives, or
+ * it does not. Without this there was only the first, so an email nobody
+ * answered sat in the panel pulsing forever with no control on it, which is
+ * not a state anybody can clear.
+ *
+ * Taking it over moves the job to a person. Because "Needs you" is derived
+ * from the executor, the task moves itself into that list and grows the
+ * outcome box, exactly like a phone job.
+ */
+export function takeOverAction(id: string): StoredAction | undefined {
+  for (const state of store().byConversation.values()) {
+    const action = state.actions.find((candidate) => candidate.id === id);
+    if (!action) continue;
+    if (action.status !== "in_progress") return action;
+    action.executor = "human";
+    state.needsAttention = true;
+    state.attentionReason ??= `Taken over: ${action.label}`;
+    return action;
+  }
+  return undefined;
+}
+
+/**
+ * The open action an inbound event is the answer to.
+ *
+ * A vendor replying to "can you come today?" is the end of that action, not a
+ * new fact beside it. Matched on the tool that started the work, newest
+ * first, so a case with two dispatches closes the one still waiting.
+ */
+export function openActionFor(
+  conversationId: string,
+  actionType: string,
+): StoredAction | undefined {
+  const state = getAgentState(conversationId);
+  return state.actions
+    .filter(
+      (action) =>
+        action.action === actionType && action.status === "in_progress",
+    )
+    .at(-1);
+}
+
 /** The agent handed over, or something needs a person for another reason. */
 export function flagForAttention(conversationId: string, reason: string): void {
   const state = stateFor(conversationId);

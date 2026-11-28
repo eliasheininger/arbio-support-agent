@@ -12,7 +12,14 @@
 
 import type { NextRequest } from "next/server";
 
-import { markProgress, recordEvent, type ProgressKey } from "@/lib/agent/state";
+import {
+  completeAction,
+  findAction,
+  markProgress,
+  openActionFor,
+  recordEvent,
+  type ProgressKey,
+} from "@/lib/agent/state";
 import { getConversation, listConversations } from "@/lib/conversations/store";
 import { sendText } from "@/lib/whatsapp";
 
@@ -25,12 +32,26 @@ interface EventBody {
   /** Relay this to the guest. Defaults to true for anything they should know. */
   tellGuest?: unknown;
   guestMessage?: unknown;
+  /** The action this answers. Inferred from `type` when left out. */
+  actionId?: unknown;
 }
 
 /** Which milestone, if any, an event completes. */
 const PROGRESS_BY_TYPE: Record<string, ProgressKey> = {
   repair: "repair_confirmed",
   vendor: "vendor_dispatched",
+};
+
+/**
+ * Which open action an event of this kind is the answer to.
+ *
+ * A vendor writing back is the end of the dispatch that asked them, not a
+ * fact sitting next to it. Without this the action stayed "in progress"
+ * after its own answer had arrived.
+ */
+const ANSWERS_ACTION: Record<string, string> = {
+  vendor: "dispatch_vendor",
+  booking: "change_booking",
 };
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -76,6 +97,20 @@ export async function POST(request: NextRequest): Promise<Response> {
   const milestone = PROGRESS_BY_TYPE[type];
   if (milestone) markProgress(conversationId, milestone);
 
+  // The reply the agent said it was waiting for. Closing it here is what
+  // makes "the agent is handling it" true rather than a label that never
+  // changes: the work the agent started, the agent finishes.
+  const answered =
+    typeof body.actionId === "string"
+      ? findAction(body.actionId)
+      : ANSWERS_ACTION[type]
+        ? openActionFor(conversationId, ANSWERS_ACTION[type])
+        : undefined;
+  const closed =
+    answered && answered.status === "in_progress"
+      ? completeAction(answered.id, summary)
+      : undefined;
+
   // Telling the guest is the point of most of these. The wording is the
   // event's own, so nothing is invented on top of what was reported.
   const tellGuest = body.tellGuest !== false;
@@ -102,5 +137,9 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
   }
 
-  return Response.json({ event, guestNotified: told });
+  return Response.json({
+    event,
+    guestNotified: told,
+    closedAction: closed ?? null,
+  });
 }

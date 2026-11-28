@@ -38,6 +38,19 @@ const result = (output: unknown): ToolOutcome => ({ kind: "result", output });
  * Put on the approval so the operator does not have to go and look it up,
  * and so a phone task can be dialled straight from the card.
  */
+/**
+ * "an electrician", "a plumber".
+ *
+ * The trade is whatever the model called it, so the article cannot be baked
+ * into the string. An operator reading "Agent wants to email a electrician"
+ * trusts the card a little less, and the card is the thing we are asking
+ * them to trust.
+ */
+function anArticle(trade: string): string {
+  const word = trade.toLowerCase();
+  return `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
+}
+
 function contactFor(
   name: string,
   channel: "phone" | "email",
@@ -249,7 +262,7 @@ const findTeam: ToolDefinition = {
 const raiseJob: ToolDefinition = {
   name: "raise_job",
   description:
-    "Open a cleaning or repair job so the problem is on record and the right team can pick it up. This does not dispatch anyone and costs nothing, so raise one as soon as a real problem is confirmed — do not wait for approval. Tell the guest it is logged, never when someone will come.",
+    "Open a cleaning or repair job so the problem is on record and the right team can pick it up. This does not dispatch anyone and costs nothing, so raise one as soon as a real problem is confirmed — do not wait for approval. Tell the guest it is logged, never when someone will come. A job on record is not somebody coming out: if the fault needs a visit, propose dispatch_vendor as well, in the same turn. A raised job on its own is not an answer to a guest asking when someone will arrive.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -351,7 +364,7 @@ const closeTheCase: ToolDefinition = {
 const dispatchVendor: ToolDefinition = {
   name: "dispatch_vendor",
   description:
-    "Ask to send a technician, plumber, electrician or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried.",
+    "Ask to send a technician, plumber, electrician or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried. Calling this IS how you put the decision to Property Management — the approval is their review, and it is the only way a visit can ever be arranged. So when a confirmed fault needs somebody on site, call it. Do not stop at raising a job, and never tell the guest that arranging a visit is not something you can do. Not promising a time is different from not asking.",
   gate: "approval",
   parameters: {
     type: "object",
@@ -395,8 +408,8 @@ const dispatchVendor: ToolDefinition = {
         subject: trade,
         title:
           channel === "phone"
-            ? `Someone needs to call a ${trade.toLowerCase()}`
-            : `Agent wants to email a ${trade.toLowerCase()}`,
+            ? `Someone needs to call ${anArticle(trade)}`
+            : `Agent wants to email ${anArticle(trade)}`,
         rationale: asString(args.reason),
         channel,
         party: {
