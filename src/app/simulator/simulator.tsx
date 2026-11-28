@@ -20,6 +20,7 @@ import {
   Clock,
   Copy,
   ImagePlus,
+  MessageSquarePlus,
   RotateCcw,
   Send,
   TriangleExclamationPoint,
@@ -57,13 +58,56 @@ interface SimulatorProps {
 const DEFAULT_WA_ID = "4915112345678";
 const DEFAULT_PROFILE_NAME = "Lena Fischer";
 
+/**
+ * Names to put against a new number. Only so a second conversation is
+ * distinguishable from the first at a glance.
+ */
+const SAMPLE_NAMES = [
+  "Lena Fischer",
+  "Tomasz Lange",
+  "Hannah Vogt",
+  "Sofia Brandt",
+  "Jonas Reimer",
+  "Mira Jansen",
+  "Luca Hofer",
+  "Elena Sartori",
+];
+
+/**
+ * A different tenant, which on WhatsApp means a different number.
+ *
+ * The store keys a conversation by wa_id and keeps one open per tenant, so a
+ * fresh number is what makes the next message start a new conversation with
+ * its own id. That is the same rule the real gateway follows — nothing here
+ * is a simulator-only shortcut.
+ */
+function newTenant(currentName?: string): {
+  waId: string;
+  profileName: string;
+} {
+  const subscriber = String(Math.floor(Math.random() * 1e8)).padStart(8, "0");
+  // Never hand back the name already on screen — two conversations that look
+  // identical defeat the point of starting a second one.
+  const choices = SAMPLE_NAMES.filter((name) => name !== currentName);
+  return {
+    waId: `49151${subscriber}`,
+    profileName: choices[Math.floor(Math.random() * choices.length)],
+  };
+}
+
 const POLL_INTERVAL_MS = 1500;
 
-export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: SimulatorProps) {
+export function Simulator({
+  mode,
+  businessPhoneNumber,
+  graphApiVersion,
+}: SimulatorProps) {
   const [waId, setWaId] = React.useState(DEFAULT_WA_ID);
   const [profileName, setProfileName] = React.useState(DEFAULT_PROFILE_NAME);
   const [draft, setDraft] = React.useState("");
-  const [transcript, setTranscript] = React.useState<TranscriptResponse | null>(null);
+  const [transcript, setTranscript] = React.useState<TranscriptResponse | null>(
+    null,
+  );
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [lastPayload, setLastPayload] = React.useState<string | null>(null);
@@ -113,7 +157,11 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
       });
       const payload = (await response.json()) as Record<string, unknown>;
       if (!response.ok) {
-        setError(typeof payload.error === "string" ? payload.error : `${response.status}`);
+        setError(
+          typeof payload.error === "string"
+            ? payload.error
+            : `${response.status}`,
+        );
         return null;
       }
       return payload;
@@ -208,7 +256,10 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
           role="alert"
           className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
         >
-          <TriangleExclamationPoint className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <TriangleExclamationPoint
+            className="mt-0.5 size-4 shrink-0"
+            aria-hidden
+          />
           <span className="min-w-0 break-words">{error}</span>
         </div>
       ) : null}
@@ -223,10 +274,15 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
         >
           <div className="border-b px-4 py-3">
             <p className="text-sm font-medium">Arbio Support</p>
-            <p className="text-xs text-muted-foreground">+{businessPhoneNumber}</p>
+            <p className="text-xs text-muted-foreground">
+              +{businessPhoneNumber}
+            </p>
           </div>
 
-          <div ref={phoneRef} className="flex-1 overflow-y-auto bg-muted/30 p-4">
+          <div
+            ref={phoneRef}
+            className="flex-1 overflow-y-auto bg-muted/30 p-4"
+          >
             {messages.length === 0 ? (
               <p className="text-center text-xs text-muted-foreground">
                 No messages yet. Write something below.
@@ -237,12 +293,17 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
                   <Bubble
                     key={message.id}
                     align={message.direction === "inbound" ? "end" : "start"}
-                    variant={message.direction === "inbound" ? "tinted" : "agent"}
+                    variant={
+                      message.direction === "inbound" ? "tinted" : "agent"
+                    }
                   >
                     <BubbleContent>
                       {message.kind === "media" ? (
                         <span className="flex items-center gap-1.5">
-                          <ImagePlus className="size-3.5 shrink-0" aria-hidden />
+                          <ImagePlus
+                            className="size-3.5 shrink-0"
+                            aria-hidden
+                          />
                           {message.media?.caption ?? message.text ?? "Photo"}
                         </span>
                       ) : (
@@ -286,7 +347,12 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
             >
               <ImagePlus aria-hidden />
             </Button>
-            <Button type="submit" size="icon" disabled={busy || !draft.trim()} aria-label="Send">
+            <Button
+              type="submit"
+              size="icon"
+              disabled={busy || !draft.trim()}
+              aria-label="Send"
+            >
               <Send aria-hidden />
             </Button>
           </form>
@@ -295,7 +361,10 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
         {/* ---------------------------------------------------------------- */}
         {/* What the system recorded                                         */}
         {/* ---------------------------------------------------------------- */}
-        <section aria-label="Recorded transcript" className="flex flex-col gap-4">
+        <section
+          aria-label="Recorded transcript"
+          className="flex flex-col gap-4"
+        >
           <div className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
             <label className="flex min-w-0 flex-1 flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">
@@ -303,18 +372,41 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
               </span>
               <Input
                 value={waId}
-                onChange={(event) => setWaId(event.target.value.replace(/[^\d]/g, ""))}
+                onChange={(event) =>
+                  setWaId(event.target.value.replace(/[^\d]/g, ""))
+                }
                 inputMode="numeric"
               />
             </label>
             <label className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Profile name</span>
+              <span className="text-xs font-medium text-muted-foreground">
+                Profile name
+              </span>
               <Input
                 value={profileName}
                 onChange={(event) => setProfileName(event.target.value)}
               />
             </label>
-            <Button variant="outline" onClick={() => void replayLastInbound()} disabled={busy}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                const tenant = newTenant(profileName);
+                setWaId(tenant.waId);
+                setProfileName(tenant.profileName);
+                setDraft("");
+                setError(null);
+                setLastPayload(null);
+              }}
+              disabled={busy}
+            >
+              <MessageSquarePlus aria-hidden />
+              New conversation
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => void replayLastInbound()}
+              disabled={busy}
+            >
               <RotateCcw aria-hidden />
               Replay last message
             </Button>
@@ -322,8 +414,15 @@ export function Simulator({ mode, businessPhoneNumber, graphApiVersion }: Simula
 
           <div className="flex-1 overflow-hidden rounded-xl border bg-card">
             <div className="flex items-center justify-between border-b px-4 py-2.5">
-              <h2 className="text-sm font-medium">Recorded transcript</h2>
-              <span className="text-xs text-muted-foreground">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <h2 className="text-sm font-medium">Recorded transcript</h2>
+                <span className="truncate font-mono text-xs text-muted-foreground">
+                  {conversation
+                    ? `conversation ${conversation.id}`
+                    : "no conversation yet — send a message to open one"}
+                </span>
+              </div>
+              <span className="shrink-0 text-xs text-muted-foreground">
                 {messages.length} message{messages.length === 1 ? "" : "s"}
               </span>
             </div>
@@ -373,7 +472,9 @@ function Header({
   return (
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-lg font-semibold tracking-tight">WhatsApp simulator</h1>
+        <h1 className="text-lg font-semibold tracking-tight">
+          WhatsApp simulator
+        </h1>
         <p className="text-sm text-muted-foreground">
           Signed Cloud API payloads, delivered to the real webhook.
         </p>
@@ -391,7 +492,12 @@ function Header({
           </Badge>
         ) : null}
         <Separator orientation="vertical" className="h-6" />
-        <Button variant="outline" size="sm" onClick={() => void onReset()} disabled={busy}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void onReset()}
+          disabled={busy}
+        >
           Reset store
         </Button>
       </div>
@@ -404,7 +510,12 @@ const STATUS_ICON: Record<DeliveryStatus, React.ReactNode> = {
   sent: <Check className="size-3.5" aria-hidden />,
   delivered: <CheckCheck className="size-3.5" aria-hidden />,
   read: <CheckCheck className="size-3.5 text-primary" aria-hidden />,
-  failed: <TriangleExclamationPoint className="size-3.5 text-destructive" aria-hidden />,
+  failed: (
+    <TriangleExclamationPoint
+      className="size-3.5 text-destructive"
+      aria-hidden
+    />
+  ),
 };
 
 /** Statuses an operator can inject, in the order Meta would send them. */
@@ -416,20 +527,27 @@ function MessageRow({
   busy,
 }: {
   message: Message;
-  onInjectStatus: (message: Message, status: DeliveryStatus) => void | Promise<void>;
+  onInjectStatus: (
+    message: Message,
+    status: DeliveryStatus,
+  ) => void | Promise<void>;
   busy: boolean;
 }) {
   return (
     <div className="flex flex-col gap-1.5 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={message.direction === "inbound" ? "secondary" : "outline"}>
+        <Badge
+          variant={message.direction === "inbound" ? "secondary" : "outline"}
+        >
           {message.author}
         </Badge>
         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
           {STATUS_ICON[message.status]}
           {message.status}
         </span>
-        <span className="text-xs text-muted-foreground">{formatTime(message.createdAt)}</span>
+        <span className="text-xs text-muted-foreground">
+          {formatTime(message.createdAt)}
+        </span>
         {message.kind !== "text" ? (
           <Badge variant="ghost" className="text-xs">
             {message.kind}
@@ -438,7 +556,9 @@ function MessageRow({
       </div>
 
       <p className="min-w-0 text-sm wrap-break-word">
-        {message.text ?? message.media?.caption ?? <em className="text-muted-foreground">no text</em>}
+        {message.text ?? message.media?.caption ?? (
+          <em className="text-muted-foreground">no text</em>
+        )}
       </p>
 
       {message.error ? (
@@ -497,9 +617,12 @@ function PayloadInspector({ payload }: { payload: string }) {
     <div className="overflow-hidden rounded-xl border bg-card">
       <div className="flex items-center justify-between border-b px-4 py-2.5">
         <div className="min-w-0">
-          <h2 className="text-sm font-medium">Last payload sent to the webhook</h2>
+          <h2 className="text-sm font-medium">
+            Last payload sent to the webhook
+          </h2>
           <p className="text-xs text-muted-foreground">
-            The exact bytes that were signed. This is what Meta would have posted.
+            The exact bytes that were signed. This is what Meta would have
+            posted.
           </p>
         </div>
         <Button variant="ghost" size="sm" onClick={() => void copy()}>
@@ -516,7 +639,8 @@ function PayloadInspector({ payload }: { payload: string }) {
 
 async function fetchTranscript(): Promise<TranscriptResponse> {
   const response = await fetch("/api/conversations", { cache: "no-store" });
-  if (!response.ok) throw new Error(`transcript fetch failed: ${response.status}`);
+  if (!response.ok)
+    throw new Error(`transcript fetch failed: ${response.status}`);
   return (await response.json()) as TranscriptResponse;
 }
 
