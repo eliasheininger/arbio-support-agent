@@ -74,7 +74,7 @@ const nauen: Conversation = {
     title: 'Agent wants to contact "Plumber"',
     rationale:
       "The guest reported water collecting below the sink and supplied a photo. This likely requires an on-site professional.",
-    vendor: { name: "Müller Sanitär", distanceKm: 4.8 },
+    party: { name: "Müller Sanitär", detail: "4.8 km away" },
     facts: [
       { label: "Price", value: "On Request" },
       { label: "Estimated Call Time", value: "1 hour" },

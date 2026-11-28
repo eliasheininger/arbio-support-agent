@@ -295,7 +295,11 @@ export function Workspace({
         action: approval.action,
         label: `Contacting ${subject}`,
         outcomeLabel: `Contacted ${subject}`,
-        detail: `${approval.vendor.name} · ${approval.vendor.distanceKm} km away`,
+        detail: approval.party
+          ? [approval.party.name, approval.party.detail]
+              .filter(Boolean)
+              .join(" · ")
+          : undefined,
         startedAt,
         status: "in_progress",
       };

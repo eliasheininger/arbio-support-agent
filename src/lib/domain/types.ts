@@ -72,9 +72,16 @@ export interface ApprovalRequest {
   title: string;
   /** The agent's reasoning, in plain language. */
   rationale: string;
-  vendor: {
+  /**
+   * The party the action involves, when there is one — the technician being
+   * sent, the owner being written to, the flat being offered. Optional
+   * because plenty of gated actions have no counterparty: a refund, a late
+   * check-out. The card simply leaves the row out.
+   */
+  party?: {
     name: string;
-    distanceKm: number;
+    /** A second line: "4.8 km away", "out of office until Monday". */
+    detail?: string;
     avatarUrl?: string;
   };
   facts: ApprovalFact[];

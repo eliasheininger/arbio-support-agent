@@ -1,0 +1,540 @@
+/**
+ * The agent's tools.
+ *
+ * Ordered the way the work is meant to go (HOW_WE_WORK.md, "Fix first,
+ * compensate second"): find out what is going on, try to solve it, and only
+ * then ask a human for something that costs money or sends someone out.
+ *
+ * Reading is free, so the agent is encouraged to look things up. Acting is
+ * not, so most of it is gated.
+ */
+
+import {
+  findPeople,
+  findReservationsByPhone,
+  getJobsForUnit,
+  getLocksForUnit,
+  getPropertyForUnit,
+  getUnit,
+  searchKnowledge,
+} from "@/lib/arbio/queries";
+
+import {
+  asNumber,
+  asString,
+  type ToolContext,
+  type ToolDefinition,
+  type ToolOutcome,
+} from "./types";
+
+const result = (output: unknown): ToolOutcome => ({ kind: "result", output });
+
+/** Most tools act on the flat the guest is staying in. */
+function unitIdFrom(args: Record<string, unknown>, context: ToolContext) {
+  return asString(args.unitId) || context.unitId || "";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reading — auto                                                             */
+/* -------------------------------------------------------------------------- */
+
+const findBooking: ToolDefinition = {
+  name: "find_booking",
+  description:
+    "Find the guest's booking from the WhatsApp number they are writing from. Call this first for almost anything: it tells you who they are, which apartment they are in, and whether they are staying now, arriving later, or already left. Returns more than one booking if the guest has stayed before.",
+  gate: "auto",
+  parameters: { type: "object", properties: {} },
+  execute(_args, context) {
+    const matches = findReservationsByPhone(context.waId);
+    return result(
+      matches.length > 0
+        ? { bookings: matches }
+        : {
+            bookings: [],
+            note: "No booking matches this number. Ask the guest for their apartment or address, or the name the booking is under.",
+          },
+    );
+  },
+};
+
+const getApartment: ToolDefinition = {
+  name: "get_apartment",
+  description:
+    "Details of the apartment: type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      unitId: {
+        type: "string",
+        description: "Defaults to the apartment on the guest's booking.",
+      },
+    },
+  },
+  execute(args, context) {
+    const unitId = unitIdFrom(args, context);
+    if (!unitId)
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    return result(getUnit(unitId) ?? { error: `No apartment ${unitId}` });
+  },
+};
+
+const getBuilding: ToolDefinition = {
+  name: "get_building",
+  description:
+    "The building the apartment is in: city, what is nearby, and building-level operational notes such as who manages it. Use this for anything affecting the whole building rather than one flat — the lift, the house door, heating for everyone.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: { unitId: { type: "string" } },
+  },
+  execute(args, context) {
+    const unitId = unitIdFrom(args, context);
+    if (!unitId)
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    return result(getPropertyForUnit(unitId) ?? { error: "No building found" });
+  },
+};
+
+const searchKnowledgeBase: ToolDefinition = {
+  name: "search_knowledge",
+  description:
+    "Search Arbio's knowledge base for an answer before you improvise one: house rules, local tips, what to do about common appliance problems, policies. Only articles cleared for automated use are returned. If nothing comes back, say you do not know rather than guessing.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description:
+          "Free text, e.g. 'washing machine error' or 'late check-out'.",
+      },
+    },
+    required: ["query"],
+  },
+  execute(args) {
+    const query = asString(args.query);
+    if (!query) return result({ error: "query is required" });
+    const hits = searchKnowledge(query);
+    return result(
+      hits.length > 0
+        ? { hits }
+        : {
+            hits: [],
+            note: "Nothing in the knowledge base covers this. Do not invent an answer.",
+          },
+    );
+  },
+};
+
+const getScheduledWork: ToolDefinition = {
+  name: "get_scheduled_work",
+  description:
+    "Cleaning and repair jobs for the apartment, most recent first: what is planned, what is finished, who is assigned and any notes they left. Check this before promising a check-in or check-out time, and before raising a repair that is already booked.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: { unitId: { type: "string" } },
+  },
+  execute(args, context) {
+    const unitId = unitIdFrom(args, context);
+    if (!unitId)
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    return result({ jobs: getJobsForUnit(unitId) });
+  },
+};
+
+const getLockStatus: ToolDefinition = {
+  name: "get_lock_status",
+  description:
+    "Health of the smart locks on the guest's doors: battery level, whether the lock is reachable and when it was last seen. Use this whenever a guest cannot get in — a flat battery or an unreachable lock explains most lockouts and changes what you should tell them.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: { unitId: { type: "string" } },
+  },
+  execute(args, context) {
+    const unitId = unitIdFrom(args, context);
+    if (!unitId)
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    return result({ locks: getLocksForUnit(unitId) });
+  },
+};
+
+const findTeam: ToolDefinition = {
+  name: "find_team_or_vendor",
+  description:
+    "Look up an Arbio team, a cleaning partner, a technician or an owner, with what they do and when they are reachable. Use it to work out who should handle something and whether they are available right now.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "e.g. 'plumber', 'cleaning', 'property management'.",
+      },
+    },
+    required: ["query"],
+  },
+  execute(args) {
+    const query = asString(args.query);
+    if (!query) return result({ error: "query is required" });
+    return result({ people: findPeople(query) });
+  },
+};
+
+/* -------------------------------------------------------------------------- */
+/* Acting — auto, because it is internal, free and reversible                 */
+/* -------------------------------------------------------------------------- */
+
+const raiseJob: ToolDefinition = {
+  name: "raise_job",
+  description:
+    "Open a cleaning or repair job so the problem is on record and the right team can pick it up. This does not dispatch anyone and costs nothing, so raise one as soon as a real problem is confirmed — do not wait for approval. Tell the guest it is logged, never when someone will come.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      department: { type: "string", enum: ["maintenance", "cleaning"] },
+      summary: {
+        type: "string",
+        description: "One line, as a technician would read it.",
+      },
+      priority: { type: "string", enum: ["urgent", "high", "medium", "low"] },
+      details: {
+        type: "string",
+        description: "What the guest reported, and what was already tried.",
+      },
+    },
+    required: ["department", "summary", "priority"],
+  },
+  execute(args, context) {
+    // Nothing is written to the real job plan yet — there is no write API in
+    // the dataset. The job is reported back so the agent and the transcript
+    // both record that it was raised, and the operator can see it.
+    return result({
+      raised: true,
+      simulated: true,
+      job: {
+        department: asString(args.department, "maintenance"),
+        summary: asString(args.summary),
+        priority: asString(args.priority, "medium"),
+        details: asString(args.details),
+        unitId: context.unitId ?? null,
+        reservationId: context.reservationId ?? null,
+      },
+    });
+  },
+};
+
+const escalate: ToolDefinition = {
+  name: "escalate_to_human",
+  description:
+    "Hand the conversation to a person and stop answering. Use it for anything dangerous (gas, smoke, fire, flooding, electrical faults, a break-in, an injury, a child locked in), anything legal or about a complaint against Arbio, and whenever you are out of your depth. Say to the guest that a colleague is taking over. This is never the wrong call.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      reason: { type: "string" },
+      urgency: { type: "string", enum: ["urgent", "high", "medium", "low"] },
+    },
+    required: ["reason", "urgency"],
+  },
+  execute(args) {
+    return result({
+      escalated: true,
+      reason: asString(args.reason),
+      urgency: asString(args.urgency, "high"),
+      note: "A human has the conversation now. Do not keep answering.",
+    });
+  },
+};
+
+/* -------------------------------------------------------------------------- */
+/* Acting — gated. These never run; they ask.                                 */
+/* -------------------------------------------------------------------------- */
+
+const dispatchVendor: ToolDefinition = {
+  name: "dispatch_vendor",
+  description:
+    "Ask to send a technician, plumber, electrician or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      trade: {
+        type: "string",
+        description: "Plumber, Electrician, Locksmith, Heating engineer.",
+      },
+      reason: {
+        type: "string",
+        description: "What is wrong and what was already tried.",
+      },
+      urgency: { type: "string", enum: ["urgent", "high", "medium", "low"] },
+      vendorName: {
+        type: "string",
+        description: "If find_team_or_vendor named one.",
+      },
+      estimatedCost: {
+        type: "string",
+        description: "If known, e.g. '180 EUR call-out plus hours'.",
+      },
+    },
+    required: ["trade", "reason", "urgency"],
+  },
+  execute(args) {
+    const trade = asString(args.trade, "Technician");
+    return {
+      kind: "needs_approval",
+      proposal: {
+        action: "dispatch_vendor",
+        subject: trade,
+        title: `Agent wants to contact "${trade}"`,
+        rationale: asString(args.reason),
+        party: {
+          name: asString(args.vendorName, trade),
+          detail: asString(args.vendorName) ? trade : "No vendor chosen yet",
+        },
+        facts: [
+          { label: "Urgency", value: asString(args.urgency, "medium") },
+          { label: "Price", value: asString(args.estimatedCost, "On Request") },
+        ],
+      },
+    };
+  },
+};
+
+const offerCompensation: ToolDefinition = {
+  name: "offer_compensation",
+  description:
+    "Ask to offer the guest money back, a discount or a goodwill payment. Always a human decision. Fix the problem first — compensation is never the first move, and a threat of a bad review does not change the amount.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      amount: { type: "number", description: "In euros." },
+      reason: {
+        type: "string",
+        description: "What went wrong, and for how long.",
+      },
+      form: { type: "string", enum: ["refund", "discount", "goodwill"] },
+    },
+    required: ["amount", "reason", "form"],
+  },
+  execute(args) {
+    const amount = asNumber(args.amount);
+    const form = asString(args.form, "goodwill");
+    return {
+      kind: "needs_approval",
+      proposal: {
+        action: "offer_compensation",
+        subject: form,
+        title: `Agent wants to offer ${form}`,
+        rationale: asString(args.reason),
+        facts: [
+          {
+            label: "Amount",
+            value: amount === undefined ? "Not stated" : `€${amount}`,
+          },
+          { label: "Form", value: form },
+        ],
+      },
+    };
+  },
+};
+
+const requestAccessCode: ToolDefinition = {
+  name: "request_access_code",
+  description:
+    "Ask to send the guest a door code, key box code or the Wi-Fi password. Always a human decision, because anyone can claim to be the guest over WhatsApp. Never guess or repeat a code from memory — you are not given them.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      what: {
+        type: "string",
+        enum: ["door_code", "key_box_code", "wifi_password"],
+      },
+      reason: {
+        type: "string",
+        description: "Why the guest needs it and what was already tried.",
+      },
+    },
+    required: ["what", "reason"],
+  },
+  execute(args) {
+    const what = asString(args.what, "door_code").replace(/_/g, " ");
+    return {
+      kind: "needs_approval",
+      proposal: {
+        action: "request_access_code",
+        subject: what,
+        title: `Agent wants to send the ${what}`,
+        rationale: asString(args.reason),
+        facts: [
+          { label: "Requested", value: what },
+          {
+            label: "Identity checked",
+            value: "No — approve only if you are satisfied who this is",
+          },
+        ],
+      },
+    };
+  },
+};
+
+const offerMove: ToolDefinition = {
+  name: "offer_move",
+  description:
+    "Ask to move the guest to another apartment. A human decides: it affects another booking and the cleaning plan. Only propose it when the problem cannot be fixed within a few hours, and never promise a specific flat to the guest first.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      reason: { type: "string" },
+      nights: { type: "number", description: "How many nights are affected." },
+      targetUnitId: {
+        type: "string",
+        description: "If a replacement was identified.",
+      },
+    },
+    required: ["reason"],
+  },
+  execute(args) {
+    const nights = asNumber(args.nights);
+    return {
+      kind: "needs_approval",
+      proposal: {
+        action: "offer_move",
+        subject: "another apartment",
+        title: "Agent wants to move the guest",
+        rationale: asString(args.reason),
+        facts: [
+          {
+            label: "Nights affected",
+            value: nights === undefined ? "Not stated" : String(nights),
+          },
+          {
+            label: "Replacement",
+            value: asString(args.targetUnitId, "Not identified yet"),
+          },
+        ],
+      },
+    };
+  },
+};
+
+const changeBooking: ToolDefinition = {
+  name: "change_booking",
+  description:
+    "Ask to change the booking: a late check-out, an early check-in, or extra nights. A human decides, because it depends on the cleaning plan and on whether anyone arrives that day, and most of these are paid. Check get_scheduled_work first.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      change: {
+        type: "string",
+        enum: ["late_checkout", "early_checkin", "extend_stay"],
+      },
+      detail: {
+        type: "string",
+        description: "e.g. 'until 14:00' or '2 extra nights'.",
+      },
+      reason: { type: "string" },
+    },
+    required: ["change", "detail"],
+  },
+  execute(args) {
+    const change = asString(args.change, "late_checkout").replace(/_/g, " ");
+    return {
+      kind: "needs_approval",
+      proposal: {
+        action: "change_booking",
+        subject: change,
+        title: `Agent wants to arrange a ${change}`,
+        rationale: asString(args.reason),
+        facts: [
+          { label: "Change", value: change },
+          { label: "Requested", value: asString(args.detail, "Not stated") },
+        ],
+      },
+    };
+  },
+};
+
+const contactOwner: ToolDefinition = {
+  name: "contact_owner",
+  description:
+    "Ask to write to the apartment's owner. A human decides and Property Management actually sends it — owners are never contacted by Guest Communication directly. Needed for repairs above budget or any change to the flat.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      subject: { type: "string" },
+      reason: { type: "string" },
+    },
+    required: ["subject", "reason"],
+  },
+  execute(args) {
+    return {
+      kind: "needs_approval",
+      proposal: {
+        action: "contact_owner",
+        subject: "the owner",
+        title: "Agent wants to contact the owner",
+        rationale: asString(args.reason),
+        party: { name: "The owner", detail: "Reached via Property Management" },
+        facts: [
+          { label: "Subject", value: asString(args.subject, "Not stated") },
+          {
+            label: "Sent by",
+            value: "Property Management, not Guest Communication",
+          },
+        ],
+      },
+    };
+  },
+};
+
+/* -------------------------------------------------------------------------- */
+
+export const TOOLS: ToolDefinition[] = [
+  findBooking,
+  getApartment,
+  getBuilding,
+  searchKnowledgeBase,
+  getScheduledWork,
+  getLockStatus,
+  findTeam,
+  raiseJob,
+  escalate,
+  dispatchVendor,
+  offerCompensation,
+  requestAccessCode,
+  offerMove,
+  changeBooking,
+  contactOwner,
+];
+
+export const TOOLS_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
+
+/** Gemini's `functionDeclarations`. The gate is ours and is not sent. */
+export function functionDeclarations() {
+  return TOOLS.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }));
+}
+
+export function isGated(name: string): boolean {
+  return TOOLS_BY_NAME.get(name)?.gate === "approval";
+}
