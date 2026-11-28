@@ -50,11 +50,15 @@ export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
       }}
     >
       <InputGroup
+        // bg-muted is the same grey as the selected row in the conversation
+        // list, so the composer reads as part of the same surface. It is
+        // opaque because the thread scrolls underneath it.
+        //
         // InputGroup dims and greys itself when it contains a disabled
         // element — meant for a disabled control, but the disabled send
         // button triggers it and washes out the whole composer. The input
         // itself is never disabled, so opt out.
-        className="rounded-lg bg-card/75 backdrop-blur-md has-disabled:bg-card/75 has-disabled:opacity-100"
+        className="rounded-lg bg-muted has-disabled:bg-muted has-disabled:opacity-100 dark:bg-muted dark:has-disabled:bg-muted"
       >
         <InputGroupTextarea
           value={draft}
@@ -73,7 +77,7 @@ export function Composer({ mode, onModeChange, onSend }: ComposerProps) {
           }}
           placeholder={placeholder}
           aria-label={placeholder}
-          className="min-h-9 text-xs leading-[18px]"
+          className="min-h-14 text-xs leading-[18px]"
         />
         <InputGroupAddon align="block-end" className="gap-2">
           <InputGroupButton size="icon-sm" aria-label="Attach file">

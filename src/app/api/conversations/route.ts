@@ -8,6 +8,7 @@
 
 import { connection } from "next/server";
 
+import { getAgentState } from "@/lib/agent/state";
 import { listConversations } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
 import { resolveConfig } from "@/lib/whatsapp";
@@ -23,6 +24,9 @@ export async function GET(): Promise<Response> {
   const conversations = (await listConversations()).map((conversation) => ({
     ...conversation,
     serviceWindow: serviceWindow(conversation),
+    // What the agent is waiting on and what it is doing. The dashboard needs
+    // it beside the messages; fetching it separately would let the two drift.
+    agent: getAgentState(conversation.id),
   }));
 
   return Response.json({

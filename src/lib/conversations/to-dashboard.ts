@@ -12,8 +12,11 @@
  * sites to unpick.
  */
 
+import type { AgentState } from "@/lib/agent/state";
 import { localTimestamp } from "@/lib/time";
 import type {
+  ActiveAction,
+  ApprovalRequest,
   Conversation as DashboardConversation,
   Message as DashboardMessage,
   ResolutionStep,
@@ -98,21 +101,64 @@ function toMessage(message: StoredMessage): DashboardMessage {
   };
 }
 
+/** The transcript route attaches what the agent is waiting on and doing. */
+export type StoredConversationWithAgent = StoredConversation & {
+  agent?: AgentState;
+};
+
+function toApproval(
+  agent: AgentState | undefined,
+): ApprovalRequest | undefined {
+  // Only one card at a time. A queue of them would turn the thread into a
+  // backlog, and the operator should answer the open question first.
+  const pending = agent?.approvals.find((a) => a.status === "pending");
+  if (!pending) return undefined;
+  return {
+    id: pending.id,
+    action: pending.action,
+    subject: pending.subject,
+    title: pending.title,
+    rationale: pending.rationale,
+    party: pending.party,
+    facts: pending.facts,
+    status: "pending",
+  };
+}
+
+function toActiveActions(agent: AgentState | undefined): ActiveAction[] {
+  return (agent?.actions ?? []).map((action) => ({
+    id: action.id,
+    action: action.action,
+    label: action.label,
+    outcomeLabel: action.outcomeLabel,
+    detail: action.detail,
+    update: action.update,
+    startedAt: toLocalIso(action.startedAt),
+    completedAt: action.completedAt
+      ? toLocalIso(action.completedAt)
+      : undefined,
+    status: action.status,
+  }));
+}
+
 export function toDashboardConversation(
-  stored: StoredConversation,
+  stored: StoredConversationWithAgent,
 ): DashboardConversation {
   const messages = stored.messages.map(toMessage);
   const last = stored.messages[stored.messages.length - 1];
-  // Waiting on us if the tenant spoke last. A read marker would be better,
-  // but nothing records one yet.
   const awaitingReply = last?.direction === "inbound";
+
+  // Needing attention means a person has to do something: an approval is
+  // waiting, or the agent handed over. Not simply "the guest spoke last" —
+  // the agent answers on its own, so that would mark everything.
+  const needsAttention = stored.agent?.needsAttention ?? false;
 
   return {
     id: stored.id,
     waId: stored.waId,
     title: stored.profileName ?? `+${stored.waId}`,
-    status: awaitingReply ? "needs_attention" : "ongoing",
-    unread: awaitingReply,
+    status: needsAttention ? "needs_attention" : "ongoing",
+    unread: needsAttention || awaitingReply,
     mode: "auto",
     details: {
       property: UNKNOWN,
@@ -120,7 +166,8 @@ export function toDashboardConversation(
       checkInOut: UNKNOWN,
     },
     messages,
-    activeActions: [],
+    approval: toApproval(stored.agent),
+    activeActions: toActiveActions(stored.agent),
     resolution: resolutionSteps(),
   };
 }

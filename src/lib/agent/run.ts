@@ -12,10 +12,13 @@
  * The store is the state machine; this is just one step of it.
  */
 
+import { randomUUID } from "node:crypto";
+
 import type { Content, Part } from "@google/genai";
 
 import type { Conversation } from "@/lib/conversations/types";
 
+import { record, summarise } from "./activity";
 import { callModel, geminiModel, openingContents } from "./gemini";
 import { TOOLS_BY_NAME } from "./tools/registry";
 import type { ApprovalProposal, ToolContext } from "./tools/types";
@@ -23,11 +26,13 @@ import type { ApprovalProposal, ToolContext } from "./tools/types";
 /**
  * How many times the model may call tools before it has to answer.
  *
- * Enough for a realistic chain — find the booking, read the flat, check the
- * knowledge base, then reply — and low enough that a model which has started
- * looping costs a tenant seconds rather than minutes.
+ * A thorough case genuinely uses most of these: find the booking, read the
+ * flat, check what work is scheduled, read the building, search the knowledge
+ * base, raise a job, then propose something. Six was not enough — turns were
+ * running out mid-investigation. The calls are local and cheap; this bound is
+ * here to stop a loop, not to ration research.
  */
-const MAX_STEPS = 6;
+const MAX_STEPS = 10;
 
 /** What a turn did, for the transcript and for the operator. */
 export interface ToolCallRecord {
@@ -84,6 +89,26 @@ export async function runAgentTurn(
   const model = geminiModel();
   let escalated = false;
 
+  // One id per turn, so the simulator can group the calls that belong together.
+  const turnId = randomUUID();
+  const note = (
+    type: "tool" | "turn",
+    name: string,
+    extra: {
+      gate?: "auto" | "approval";
+      args?: Record<string, unknown>;
+      summary?: string;
+    } = {},
+  ) =>
+    record({
+      type,
+      turnId,
+      conversationId: conversation.id,
+      waId: conversation.waId,
+      name,
+      ...extra,
+    });
+
   for (let step = 0; step < MAX_STEPS; step += 1) {
     const response = await callModel(contents);
     const calls = response.functionCalls ?? [];
@@ -115,6 +140,7 @@ export async function runAgentTurn(
       if (!tool) {
         // Hallucinated tool. Say so rather than failing the turn: the model
         // usually recovers and answers with what it already has.
+        note("tool", name, { summary: "unknown tool — told the model so" });
         responseParts.push({
           functionResponse: {
             name,
@@ -128,6 +154,12 @@ export async function runAgentTurn(
 
       if (outcome.kind === "needs_approval") {
         toolCalls.push({ name, args, gate: "approval" });
+        note("tool", name, {
+          gate: "approval",
+          args,
+          summary: "needs approval — turn stopped",
+        });
+        note("turn", "awaiting approval", { summary: outcome.proposal.title });
         return {
           kind: "approval",
           proposal: outcome.proposal,
@@ -138,6 +170,11 @@ export async function runAgentTurn(
       }
 
       toolCalls.push({ name, args, gate: "auto", output: outcome.output });
+      note("tool", name, {
+        gate: "auto",
+        args,
+        summary: summarise(outcome.output),
+      });
       if (name === "find_booking") rememberBooking(context, outcome.output);
       if (name === "escalate_to_human") escalated = true;
 
@@ -153,7 +190,21 @@ export async function runAgentTurn(
     contents.push({ role: "user", parts: responseParts });
   }
 
-  // Out of steps. Rather than leaving the tenant with nothing, hand over.
+  // Out of steps, but the turn has gathered plenty. Ask once more with the
+  // tools taken away, so the model has to use what it has rather than keep
+  // looking. Far better than a canned handover after real research.
+  const forced = await callModel(contents, { withTools: false });
+  const forcedText = forced.text?.trim();
+  if (forcedText) {
+    note("turn", "answered without tools", {
+      summary: `after ${MAX_STEPS} rounds: ${forcedText}`,
+    });
+    return { kind: "reply", text: forcedText, model, toolCalls, escalated };
+  }
+
+  note("turn", "out of steps", {
+    summary: `nothing usable after ${MAX_STEPS} rounds`,
+  });
   return {
     kind: "reply",
     text: "Thanks — I am passing this to a colleague who will come back to you shortly.",

@@ -22,6 +22,7 @@ import { sendText } from "@/lib/whatsapp";
 
 import { geminiConfigured } from "./gemini";
 import { runAgentTurn } from "./run";
+import { createApproval, flagForAttention } from "./state";
 
 /** Set `AGENT_AUTOREPLY=off` to watch inbound messages arrive without a reply. */
 function autoreplyEnabled(): boolean {
@@ -71,21 +72,22 @@ export async function handleInboundMessage(
       }
 
       if (turn.kind === "approval") {
-        // The agent wants to do something a human has to allow. The proposal
-        // belongs in the store so the dashboard can show it — that does not
-        // exist yet, so for now it is logged and the tenant is told the team
-        // is looking, which promises nothing.
-        console.warn(
-          `[agent] ${conversation.waId} needs approval: ${turn.proposal.action}`,
-          turn.proposal,
-        );
+        // The agent wants to do something only a human may allow. The proposal
+        // is stored, which is what puts the card in front of an operator and
+        // marks the conversation as needing attention.
+        createApproval({
+          conversationId: conversation.id,
+          ...turn.proposal,
+        });
         reply =
           turn.text ??
           "Thanks — I am checking this with the team and will come back to you.";
       } else {
         reply = turn.text;
         if (turn.escalated) {
-          console.warn(`[agent] ${conversation.waId} escalated to a human`);
+          // Handing over is only real if somebody is told. Without this the
+          // agent says a colleague will take it and nobody ever sees it.
+          flagForAttention(conversation.id, "Agent handed over to a human");
         }
       }
     } catch (error) {

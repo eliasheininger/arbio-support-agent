@@ -147,6 +147,7 @@ function geminiFunctionDeclarations(): FunctionDeclaration[] {
  */
 export async function callModel(
   contents: Content[],
+  { withTools = true }: { withTools?: boolean } = {},
 ): Promise<GenerateContentResponse> {
   return getClient().models.generateContent({
     model: geminiModel(),
@@ -158,7 +159,11 @@ export async function callModel(
       // A support reply needs little reasoning, and the tenant is waiting.
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      tools: [{ functionDeclarations: geminiFunctionDeclarations() }],
+      // Without tools the model has no choice but to answer, which is how a
+      // turn that has gathered enough is made to stop gathering.
+      tools: withTools
+        ? [{ functionDeclarations: geminiFunctionDeclarations() }]
+        : undefined,
     },
   });
 }

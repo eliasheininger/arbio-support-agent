@@ -113,6 +113,7 @@ export function Simulator({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [lastPayload, setLastPayload] = React.useState<string | null>(null);
+  const [activity, setActivity] = React.useState<ActivityEntry[]>([]);
 
   /** Refreshes on demand, after a mutation. */
   const refresh = React.useCallback(async () => {
@@ -130,9 +131,16 @@ export function Simulator({
 
     async function tick() {
       try {
-        const next = await fetchTranscript();
+        // On the same interval as the transcript: one timer, and the reply and
+        // the tool calls behind it never arrive a beat apart.
+        const [next, calls] = await Promise.all([
+          fetchTranscript(),
+          fetchActivity(),
+        ]);
         // The interval can outlive the component by one request.
-        if (!cancelled) setTranscript(next);
+        if (cancelled) return;
+        setTranscript(next);
+        setActivity(calls);
       } catch (cause) {
         if (!cancelled) setError(String(cause));
       }
@@ -493,6 +501,8 @@ export function Simulator({
             </div>
           </div>
 
+          <AgentActivity entries={activity} />
+
           {lastPayload ? <PayloadInspector payload={lastPayload} /> : null}
         </section>
       </div>
@@ -685,6 +695,25 @@ function PayloadInspector({ payload }: { payload: string }) {
   );
 }
 
+interface ActivityEntry {
+  id: string;
+  at: string;
+  type: "tool" | "turn";
+  turnId: string;
+  waId: string;
+  name: string;
+  gate?: "auto" | "approval";
+  args?: Record<string, unknown>;
+  summary?: string;
+}
+
+async function fetchActivity(): Promise<ActivityEntry[]> {
+  const response = await fetch("/api/dev/activity", { cache: "no-store" });
+  if (!response.ok)
+    throw new Error(`activity fetch failed: ${response.status}`);
+  return ((await response.json()) as { activity: ActivityEntry[] }).activity;
+}
+
 async function fetchTranscript(): Promise<TranscriptResponse> {
   const response = await fetch("/api/conversations", { cache: "no-store" });
   if (!response.ok)
@@ -696,4 +725,104 @@ function formatTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * What the agent did to produce the last few replies.
+ *
+ * Tool calls are the only part of a turn with no other witness: the guest sees
+ * a sentence, the operator sees a card, and the lookups behind both happen on
+ * the server. When a reply is wrong the first question is "what did it look
+ * at?", and this is where that is answered.
+ *
+ * Grouped by turn, newest first, because a turn is the unit people reason in —
+ * "it found the booking, read the flat, then proposed a plumber".
+ */
+function AgentActivity({ entries }: { entries: ActivityEntry[] }) {
+  const turns = React.useMemo(() => {
+    const byTurn = new Map<string, ActivityEntry[]>();
+    // `entries` is newest first; each turn reads better oldest first.
+    for (const entry of [...entries].reverse()) {
+      const list = byTurn.get(entry.turnId) ?? [];
+      list.push(entry);
+      byTurn.set(entry.turnId, list);
+    }
+    return [...byTurn.values()].reverse();
+  }, [entries]);
+
+  return (
+    <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="flex items-center justify-between border-b px-4 py-2.5">
+        <h2 className="text-sm font-medium">Agent activity</h2>
+        <span className="text-xs text-muted-foreground">
+          {entries.length === 0
+            ? "nothing yet"
+            : `${turns.length} turn${turns.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
+
+      {entries.length === 0 ? (
+        <p className="px-4 py-6 text-sm text-muted-foreground">
+          Send a message as the tenant. Every tool the agent calls shows up
+          here, with what it asked for and what came back.
+        </p>
+      ) : (
+        <div className="max-h-80 divide-y overflow-y-auto">
+          {turns.map((turn) => (
+            <div
+              key={turn[0].turnId}
+              className="flex flex-col gap-1.5 px-4 py-3"
+            >
+              {turn.map((entry) => (
+                <div key={entry.id} className="flex items-start gap-2 text-xs">
+                  <span className="w-10 shrink-0 font-mono text-muted-foreground">
+                    {formatTime(entry.at)}
+                  </span>
+                  <Badge
+                    variant={
+                      entry.type === "turn"
+                        ? "secondary"
+                        : entry.gate === "approval"
+                          ? "destructive"
+                          : "outline"
+                    }
+                    className="shrink-0"
+                  >
+                    {entry.type === "turn"
+                      ? entry.name
+                      : (entry.gate ?? "tool")}
+                  </Badge>
+                  <div className="min-w-0 flex-1">
+                    {entry.type === "tool" && (
+                      <span className="font-mono font-medium">
+                        {entry.name}
+                      </span>
+                    )}
+                    {entry.args && Object.keys(entry.args).length > 0 && (
+                      <span className="ml-1 text-muted-foreground">
+                        (
+                        {Object.entries(entry.args)
+                          .map(([key, value]) => `${key}: ${String(value)}`)
+                          .join(", ")
+                          .slice(0, 120)}
+                        )
+                      </span>
+                    )}
+                    {entry.summary && (
+                      <p className="mt-0.5 break-words text-muted-foreground">
+                        {entry.summary}
+                      </p>
+                    )}
+                  </div>
+                  <span className="shrink-0 font-mono text-muted-foreground">
+                    {entry.waId.slice(-4)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
