@@ -50,6 +50,13 @@ What it gives you:
 Set `AGENT_AUTOREPLY=off` in `.env.local` to watch messages arrive without a
 reply.
 
+The simulator also works in cloud mode, next to the live number. Simulated
+messages carry `MOCK` in their id, and a conversation that consists only of
+those is always answered through the mock transport, so nothing goes to Meta or
+to whoever owns an invented number (`src/lib/whatsapp/simulated.ts`). The
+simulator refuses numbers that have a real conversation, cannot change the
+status of a message Meta delivered, and cannot reset the store in cloud mode.
+
 The simulator and the `/api/dev/*` routes it drives are development tooling. In
 a production build the dev routes return 404 on every request, and the page
 serves the not-found view with no simulator markup. One wrinkle: because the
@@ -68,6 +75,7 @@ src/lib/whatsapp/
   normalize.ts   wire format -> domain model, the only bridge between the two
   fixtures.ts    payload builders, used by the simulator
   simulator.ts   signs a payload and delivers it to our own webhook
+  simulated.ts   tells simulated conversations from real ones
   transports/    cloud.ts (Graph API) and mock.ts (no network)
   index.ts       sendText(), the only way the app sends anything
 

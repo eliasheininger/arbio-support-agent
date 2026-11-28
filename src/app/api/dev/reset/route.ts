@@ -1,11 +1,17 @@
 /** Dev only: empty the conversation store, so a demo can start clean. */
 
 import { ResetRefusedError, reset } from "@/lib/conversations/store";
-import { isSimulatorEnabled } from "@/lib/whatsapp";
+import { isSimulatorEnabled, resolveConfig } from "@/lib/whatsapp";
 
 export async function POST(): Promise<Response> {
   if (!isSimulatorEnabled()) {
     return Response.json({ error: "not found" }, { status: 404 });
+  }
+  if (resolveConfig().mode === "cloud") {
+    return Response.json(
+      { error: "reset is off in cloud mode: it would delete real tenants' messages" },
+      { status: 409 },
+    );
   }
   try {
     await reset();

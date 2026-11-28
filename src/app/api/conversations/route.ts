@@ -10,7 +10,7 @@ import { connection } from "next/server";
 
 import { listConversations } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
-import { resolveConfig } from "@/lib/whatsapp";
+import { isSimulatedConversation, resolveConfig } from "@/lib/whatsapp";
 
 export async function GET(): Promise<Response> {
   // Cache Components is enabled (next.config.ts), so a GET handler is
@@ -23,6 +23,7 @@ export async function GET(): Promise<Response> {
   const conversations = (await listConversations()).map((conversation) => ({
     ...conversation,
     serviceWindow: serviceWindow(conversation),
+    simulated: isSimulatedConversation(conversation),
   }));
 
   return Response.json({

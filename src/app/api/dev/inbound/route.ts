@@ -6,11 +6,19 @@
  * a shortcut past the production path; it only stands in for Meta's servers.
  *
  * Unreachable in a production build unless WHATSAPP_MODE is explicitly "mock".
+ * Refuses a number that has a real WhatsApp conversation: a forged message must
+ * not end up in a real tenant's transcript, nor have the agent answer them.
  */
 
 import type { NextRequest } from "next/server";
 
-import { isSimulatorEnabled, resolveConfig } from "@/lib/whatsapp";
+import { getConversationByWaId } from "@/lib/conversations/store";
+import {
+  isSimulatedConversation,
+  isSimulatedMessageId,
+  isSimulatorEnabled,
+  resolveConfig,
+} from "@/lib/whatsapp";
 import { inboundImagePayload, inboundTextPayload } from "@/lib/whatsapp/fixtures";
 import { deliverToWebhook } from "@/lib/whatsapp/simulator";
 
@@ -43,6 +51,22 @@ export async function POST(request: NextRequest): Promise<Response> {
     return Response.json({ error: "waId is required" }, { status: 400 });
   }
 
+  const messageId = typeof input.messageId === "string" ? input.messageId : undefined;
+  if (messageId !== undefined && !isSimulatedMessageId(messageId)) {
+    return Response.json(
+      { error: "messageId must be the id of a simulated message" },
+      { status: 400 },
+    );
+  }
+
+  const existing = await getConversationByWaId(waId);
+  if (existing && !isSimulatedConversation(existing)) {
+    return Response.json(
+      { error: `+${waId} has a real WhatsApp conversation; use another number` },
+      { status: 409 },
+    );
+  }
+
   const profileName =
     typeof input.profileName === "string" && input.profileName.trim().length > 0
       ? input.profileName.trim()
@@ -60,7 +84,7 @@ export async function POST(request: NextRequest): Promise<Response> {
           waId,
           profileName,
           body: typeof input.body === "string" ? input.body : "",
-          messageId: typeof input.messageId === "string" ? input.messageId : undefined,
+          messageId,
         });
 
   const outcome = await deliverToWebhook(payload, config, request.nextUrl.origin);
