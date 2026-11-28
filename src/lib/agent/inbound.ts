@@ -20,6 +20,7 @@ import { getConversation } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { sendText } from "@/lib/whatsapp";
 
+import { record } from "./activity";
 import { geminiConfigured } from "./gemini";
 import { runAgentTurn } from "./run";
 import {
@@ -97,11 +98,23 @@ export async function handleInboundMessage(
       }
     } catch (error) {
       // A tenant must not be left with silence because the model failed, so
-      // they get the acknowledgement instead and the error goes to the log.
+      // they get the acknowledgement instead. The reason goes to the activity
+      // log as well as the server console: a turn that ran no tools and sent a
+      // canned reply is otherwise indistinguishable from one that was never
+      // attempted, which is exactly how a broken tool schema stayed hidden
+      // once already.
       console.error(
         `[agent] Gemini reply for ${conversation.waId} failed:`,
         error,
       );
+      record({
+        type: "turn",
+        turnId: `failed-${Date.now()}`,
+        conversationId: conversation.id,
+        waId: conversation.waId,
+        name: "turn failed",
+        summary: String(error).slice(0, 400),
+      });
       reply = acknowledgement(message, conversation);
     }
   } else {

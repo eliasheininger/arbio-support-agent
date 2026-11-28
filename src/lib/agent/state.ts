@@ -134,34 +134,53 @@ function store(): Store {
   return scope[GLOBAL_KEY];
 }
 
+function emptyState(): AgentState {
+  return {
+    approvals: [],
+    actions: [],
+    needsAttention: false,
+    events: [],
+    progress: {},
+  };
+}
+
+/**
+ * Fills in anything a stored state is missing.
+ *
+ * This map lives on `globalThis` so it survives a hot reload — and a deploy of
+ * a process that keeps serving. That is the point of it, but it means a state
+ * written by an older build has an older shape: a case that started before
+ * `progress` existed came back as an object with no `progress` at all, and the
+ * next `markProgress` threw inside the turn. The tenant got the canned
+ * acknowledgement and the only clue was a server-console line.
+ *
+ * So no reader assumes the shape it stored. Cheap, and it keeps cases that are
+ * mid-flight working across a change rather than stranding exactly the
+ * conversations that have history.
+ */
+function heal(state: AgentState): AgentState {
+  state.approvals ??= [];
+  state.actions ??= [];
+  state.events ??= [];
+  state.progress ??= {};
+  state.needsAttention ??= false;
+  return state;
+}
+
 function stateFor(conversationId: string): AgentState {
   const { byConversation } = store();
-  let state = byConversation.get(conversationId);
-  if (!state) {
-    state = {
-      approvals: [],
-      actions: [],
-      needsAttention: false,
-      events: [],
-      progress: {},
-    };
-    byConversation.set(conversationId, state);
-  }
+  const existing = byConversation.get(conversationId);
+  if (existing) return heal(existing);
+
+  const state = emptyState();
+  byConversation.set(conversationId, state);
   return state;
 }
 
 /** Read-only view. Returns an empty state rather than undefined. */
 export function getAgentState(conversationId: string): AgentState {
   const existing = store().byConversation.get(conversationId);
-  return (
-    existing ?? {
-      approvals: [],
-      actions: [],
-      needsAttention: false,
-      events: [],
-      progress: {},
-    }
-  );
+  return existing ? heal(existing) : emptyState();
 }
 
 export function createApproval(input: {
