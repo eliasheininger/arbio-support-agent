@@ -242,6 +242,16 @@ export const postgresStore: ConversationStore = {
     `;
   },
 
+  async setTranscription(messageId, transcription, text) {
+    const sql = db();
+    await sql`
+      update public.complaints
+      set media = coalesce(media, '{}'::jsonb) || ${json(sql, { transcription })}::jsonb,
+          message_text = coalesce(${text ?? null}, message_text)
+      where id = ${messageId}
+    `;
+  },
+
   async reset() {
     if (!isLocalDatabase()) {
       throw new ResetRefusedError(

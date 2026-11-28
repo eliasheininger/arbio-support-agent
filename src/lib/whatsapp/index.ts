@@ -16,10 +16,10 @@ import { serviceWindow } from "@/lib/conversations/types";
 import type { Message, MessageAuthor } from "@/lib/conversations/types";
 
 import { resolveConfig, type WhatsAppConfig } from "./config";
-import { isSimulatedConversation } from "./simulated";
+import { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
 import { createCloudTransport } from "./transports/cloud";
 import { createMockTransport } from "./transports/mock";
-import type { WhatsAppTransport } from "./transports/types";
+import type { MediaResult, WhatsAppTransport } from "./transports/types";
 
 export { resolveConfig, isSimulatorEnabled } from "./config";
 export type { WhatsAppConfig, WhatsAppMode } from "./config";
@@ -104,4 +104,17 @@ export async function sendText(params: {
 
   await markSent(message.id, result.providerMessageId);
   return { ok: true, message };
+}
+
+/**
+ * Downloads the file of an inbound message. A simulated message has its file
+ * here, not at Meta, whatever the mode.
+ */
+export async function fetchMedia(message: Message): Promise<MediaResult> {
+  if (!message.media) return { ok: false, error: "the message has no media" };
+  const { config, transport: configured } = getTransport();
+  const transport = isSimulatedMessageId(message.providerMessageId)
+    ? createMockTransport(config)
+    : configured;
+  return transport.fetchMedia(message.media.providerId);
 }

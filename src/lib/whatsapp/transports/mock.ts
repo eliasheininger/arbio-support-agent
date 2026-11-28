@@ -12,9 +12,9 @@
  */
 
 import type { WhatsAppConfig } from "../config";
-import { simulatedMessageId } from "../simulated";
+import { getSimulatedMedia, simulatedMessageId } from "../simulated";
 import { TEXT_BODY_MAX_LENGTH } from "../types";
-import type { SendResult, WhatsAppTransport } from "./types";
+import type { MediaResult, SendResult, WhatsAppTransport } from "./types";
 
 export function createMockTransport(config: WhatsAppConfig): WhatsAppTransport {
   return {
@@ -40,6 +40,13 @@ export function createMockTransport(config: WhatsAppConfig): WhatsAppTransport {
       );
 
       return { ok: true, providerMessageId: simulatedMessageId() };
+    },
+
+    async fetchMedia(mediaId): Promise<MediaResult> {
+      const data = getSimulatedMedia(mediaId);
+      return data
+        ? { ok: true, data }
+        : { ok: false, error: `no simulated media ${mediaId}` };
     },
   };
 }

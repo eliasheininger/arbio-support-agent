@@ -21,8 +21,10 @@ import {
   Copy,
   ImagePlus,
   MessageSquarePlus,
+  Mic,
   RotateCcw,
   Send,
+  Square,
   TriangleExclamationPoint,
 } from "lucide-react";
 
@@ -39,6 +41,7 @@ import type {
   Message,
   ServiceWindow,
 } from "@/lib/conversations/types";
+import { toWav } from "@/lib/wav";
 
 interface ConversationWithWindow extends Conversation {
   serviceWindow: ServiceWindow;
@@ -209,6 +212,63 @@ export function Simulator({
     if (result?.payload) setLastPayload(result.payload);
   }
 
+  const recorder = React.useRef<MediaRecorder | null>(null);
+  const [recording, setRecording] = React.useState(false);
+
+  // Leaving the page must not leave the microphone on.
+  React.useEffect(
+    () => () => recorder.current?.stream.getTracks().forEach((track) => track.stop()),
+    [],
+  );
+
+  /** Starts a voice message, or stops and sends the one being recorded. */
+  async function toggleRecording() {
+    if (recorder.current) {
+      recorder.current.stop();
+      return;
+    }
+
+    setError(null);
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (cause) {
+      setError(`no microphone: ${String(cause)}`);
+      return;
+    }
+
+    const chunks: Blob[] = [];
+    const current = new MediaRecorder(stream);
+    current.ondataavailable = (event) => chunks.push(event.data);
+    current.onstop = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      recorder.current = null;
+      setRecording(false);
+      void sendVoiceAsTenant(new Blob(chunks, { type: current.mimeType }));
+    };
+    recorder.current = current;
+    current.start();
+    setRecording(true);
+  }
+
+  async function sendVoiceAsTenant(blob: Blob) {
+    let audio: string;
+    try {
+      audio = await toBase64(await toWav(blob));
+    } catch (cause) {
+      setError(`could not read the recording: ${String(cause)}`);
+      return;
+    }
+    const result = (await post("/api/dev/inbound", {
+      waId,
+      profileName,
+      kind: "voice",
+      audio,
+      mimeType: "audio/wav",
+    })) as { payload?: string } | null;
+    if (result?.payload) setLastPayload(result.payload);
+  }
+
   /** Replays the last inbound message id, which the webhook must ignore. */
   async function replayLastInbound() {
     const lastInbound = [...(conversation?.messages ?? [])]
@@ -309,7 +369,9 @@ export function Simulator({
                     }
                   >
                     <BubbleContent>
-                      {message.kind === "media" ? (
+                      {message.media?.transcription ? (
+                        <VoiceText message={message} />
+                      ) : message.kind === "media" ? (
                         <span className="flex items-center gap-1.5">
                           <ImagePlus
                             className="size-3.5 shrink-0"
@@ -357,6 +419,17 @@ export function Simulator({
               aria-label="Send a photo"
             >
               <ImagePlus aria-hidden />
+            </Button>
+            <Button
+              type="button"
+              variant={recording ? "destructive" : "ghost"}
+              size="icon"
+              onClick={() => void toggleRecording()}
+              disabled={busy}
+              title={recording ? "Stop and send" : "Record a voice message"}
+              aria-label={recording ? "Stop and send" : "Record a voice message"}
+            >
+              {recording ? <Square aria-hidden /> : <Mic aria-hidden />}
             </Button>
             <Button
               type="submit"
@@ -622,7 +695,9 @@ function MessageRow({
       </div>
 
       <p className="min-w-0 text-sm wrap-break-word">
-        {message.text ?? message.media?.caption ?? (
+        {message.media?.transcription ? (
+          <VoiceText message={message} />
+        ) : message.text ?? message.media?.caption ?? (
           <em className="text-muted-foreground">no text</em>
         )}
       </p>
@@ -732,6 +807,34 @@ async function fetchTranscript(): Promise<TranscriptResponse> {
     ...transcript,
     conversations: transcript.conversations.filter((c) => c.simulated),
   };
+}
+
+/** What came of a voice message: its text, or where it is stuck. */
+function VoiceText({ message }: { message: Message }) {
+  const transcription = message.media?.transcription;
+  return (
+    <span className="flex items-start gap-1.5">
+      <Mic className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+      {transcription?.state === "done" ? (
+        message.text
+      ) : (
+        <em className="opacity-70">
+          {transcription?.state === "pending"
+            ? "transcribing…"
+            : `not transcribed: ${transcription?.error ?? "unknown reason"}`}
+        </em>
+      )}
+    </span>
+  );
+}
+
+function toBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 function formatTime(iso: string): string {

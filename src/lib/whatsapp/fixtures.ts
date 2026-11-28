@@ -98,6 +98,30 @@ export function inboundImagePayload(
   });
 }
 
+/** An inbound voice message. The recording itself is fetched by its media id. */
+export function inboundVoicePayload(
+  config: WhatsAppConfig,
+  params: { waId: string; profileName?: string; mediaId: string; mimeType: string },
+): WebhookPayload {
+  const message: WebhookMessage = {
+    from: params.waId,
+    id: simulatedMessageId(),
+    timestamp: unixSeconds(),
+    type: "audio",
+    audio: {
+      id: params.mediaId,
+      mime_type: params.mimeType,
+      sha256: randomBytes(32).toString("base64"),
+      voice: true,
+    },
+  };
+
+  return envelope(config, {
+    contacts: [{ profile: { name: params.profileName }, wa_id: params.waId }],
+    messages: [message],
+  });
+}
+
 /** A delivery receipt for a message we sent. */
 export function statusPayload(
   config: WhatsAppConfig,

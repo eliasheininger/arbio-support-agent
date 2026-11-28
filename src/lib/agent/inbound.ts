@@ -18,6 +18,7 @@
 
 import { getConversation } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
+import { waitForTranscriptions } from "@/lib/speech/transcribe";
 import { sendText } from "@/lib/whatsapp";
 import { isReaction } from "@/lib/whatsapp/normalize";
 
@@ -63,10 +64,22 @@ export async function handleInboundMessage(
   if (!autoreplyEnabled()) return;
   if (isReaction(message)) return;
 
-  // Before anything reads the mode: a cold process has an empty map, and
-  // would take a conversation an operator put on manual for one on auto and
-  // answer over them.
+  // Before anything reads or writes the mode: a cold process has an empty
+  // map, and would take a conversation an operator put on manual for one on
+  // auto and answer over them. It has to come before the transcription
+  // check below as well — that path calls flagForAttention, and hydration
+  // skips a conversation already in the map, so a write that landed first
+  // would stop the stored state from ever being read back.
   await ensureStateLoaded();
+
+  // The turn for the newest message answers for all of them, so it must not
+  // start while one is still unreadable.
+  await waitForTranscriptions(conversation.id);
+
+  if (message.media?.transcription?.state === "failed") {
+    // Nobody knows what the guest said, and it may be urgent.
+    flagForAttention(conversation.id, "A voice message could not be transcribed");
+  }
 
   let reply: string;
   // Who had the conversation before this turn ran. The exemption below is
@@ -203,7 +216,11 @@ function acknowledgement(message: Message, conversation: Conversation): string {
   const name = conversation.profileName?.split(" ")[0];
   const greeting = name ? `Thanks ${name}` : "Thanks";
   const received =
-    message.kind === "media" ? "we have your photo" : "we have your message";
+    message.kind !== "media"
+      ? "we have your message"
+      : message.media?.transcription
+        ? "we have your voice message"
+        : "we have your photo";
   return (
     `${greeting} — ${received} and someone from the Arbio team will be with you shortly. ` +
     `(Automated acknowledgement; the support agent is not available right now.)`

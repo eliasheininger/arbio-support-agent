@@ -34,6 +34,8 @@ interface MessageBase {
 export interface TextMessage extends MessageBase {
   kind: "text";
   body: string;
+  /** Spoken, not typed: the body is an automatic transcription, or says why there is none. */
+  voice?: boolean;
 }
 
 export interface ImageMessage extends MessageBase {

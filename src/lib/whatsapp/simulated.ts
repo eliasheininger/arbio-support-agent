@@ -44,3 +44,32 @@ export function isSimulatedConversation(conversation: Pick<Conversation, "messag
     inbound.every((message) => isSimulatedMessageId(message.providerMessageId))
   );
 }
+
+/**
+ * Files sent in the simulator, waiting to be "downloaded".
+ *
+ * Meta keeps media on its servers; this stands in for that. Pinned to
+ * globalThis to survive hot reloads, and bounded because nothing deletes from it.
+ */
+const MEDIA_KEY = Symbol.for("arbio.whatsapp.simulated-media");
+const MEDIA_LIMIT = 20;
+
+type GlobalWithMedia = typeof globalThis & { [MEDIA_KEY]?: Map<string, ArrayBuffer> };
+
+function simulatedMedia(): Map<string, ArrayBuffer> {
+  const scope = globalThis as GlobalWithMedia;
+  scope[MEDIA_KEY] ??= new Map();
+  return scope[MEDIA_KEY];
+}
+
+export function putSimulatedMedia(data: ArrayBuffer): string {
+  const media = simulatedMedia();
+  const id = `mock-media-${randomBytes(6).toString("hex")}`;
+  media.set(id, data);
+  while (media.size > MEDIA_LIMIT) media.delete(media.keys().next().value!);
+  return id;
+}
+
+export function getSimulatedMedia(id: string): ArrayBuffer | undefined {
+  return simulatedMedia().get(id);
+}

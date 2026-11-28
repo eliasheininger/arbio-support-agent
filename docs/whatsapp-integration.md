@@ -41,6 +41,7 @@ What it gives you:
 | Control | What it exercises |
 | --- | --- |
 | Send a message | the full inbound path, then the agent turn |
+| Record a voice message | download, transcription, and the agent turn that waits for it |
 | Send a photo | media normalisation, where the binary is not fetched yet |
 | **Replay last message** | idempotency — the duplicate must be ignored, not answered twice |
 | `delivered` / `read` / `failed` | status webhooks, including out-of-order arrival |
@@ -124,6 +125,26 @@ The order is not negotiable.
 Delivery status only moves forward — a late `sent` cannot undo a `read` — and
 `failed` always wins, because it is the one state an operator must not miss.
 
+### Voice messages
+
+A voice message is recorded as `pending`, and Meta gets its 200. Then, in
+`after()`, it is downloaded from Meta, transcribed with Gradium
+(`src/lib/speech/`), and the transcript becomes the message's text. The agent's
+turn starts after that. See
+[ADR 0006](decisions/0006-gradium-for-voice-messages.md).
+
+- **A turn waits for unread voice messages.** A guest who records something and
+  then types "hello?" gets one answer, and it covers both.
+- **A failure is kept on the message** (no key, expired token, silence, a format
+  Gradium does not read, larger than 4 MB). The agent asks the guest to write,
+  and the conversation is flagged for an operator.
+- **The download goes only to Meta's hosts**, because it carries our access
+  token.
+
+Without `GRADIUM_API_KEY` every voice message fails that way. In the simulator,
+the microphone button records one; it takes the same path, with the recording
+held in memory instead of at Meta.
+
 ## Outbound
 
 Everything goes through `sendText()`. It records the message as `pending`
@@ -206,9 +227,9 @@ Whoever ran step 5 last gets them.
 
 ## Not done yet
 
-- **Media is not downloaded.** An inbound photo records its media id, not the
-  binary. Fetching it needs an authenticated call to the media endpoint plus
-  somewhere to put the bytes.
+- **Photos are not downloaded.** An inbound photo records its media id, not the
+  binary. It can be fetched like a voice message, but there is nowhere to put
+  the bytes yet.
 - **No templates.** Needed for anything proactive ("your plumber is confirmed
   for 09:00") and for replying after the window closes. Templates need Meta's
   approval, which takes time — worth starting early.

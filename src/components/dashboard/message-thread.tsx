@@ -1,3 +1,4 @@
+import { Mic } from "lucide-react";
 import Image from "next/image";
 import { cn } from "cn";
 
@@ -26,13 +27,25 @@ export function MessageThread({ messages }: { messages: Message[] }) {
                   You
                 </MessageHeader>
               )}
+              {message.kind === "text" && message.voice && (
+                <MessageHeader className="px-0 text-[10px] text-timestamp">
+                  Voice message · automatic transcription
+                </MessageHeader>
+              )}
               {message.kind === "text" ? (
                 <Bubble
                   align={align}
                   variant={message.author === "tenant" ? "muted" : "agent"}
                 >
                   <BubbleContent className="rounded-md px-3 py-2.5">
-                    {message.body}
+                    {message.voice ? (
+                      <span className="flex items-start gap-2">
+                        <Mic className="mt-0.5 size-4 shrink-0" aria-hidden />
+                        <span className="min-w-0 italic">{message.body}</span>
+                      </span>
+                    ) : (
+                      message.body
+                    )}
                   </BubbleContent>
                 </Bubble>
               ) : (

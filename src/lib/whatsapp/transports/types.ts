@@ -13,6 +13,10 @@ export type SendResult =
   | { ok: true; providerMessageId: string }
   | { ok: false; error: string; retryable: boolean };
 
+export type MediaResult =
+  | { ok: true; data: ArrayBuffer }
+  | { ok: false; error: string };
+
 export interface WhatsAppTransport {
   readonly name: "mock" | "cloud";
   /**
@@ -22,6 +26,8 @@ export interface WhatsAppTransport {
    * that belongs in the transcript, not an exception to bubble up.
    */
   sendText(params: { to: string; body: string }): Promise<SendResult>;
+  /** Downloads a file a tenant sent. Like `sendText`, returns failures. */
+  fetchMedia(mediaId: string): Promise<MediaResult>;
 }
 
 export type TransportFactory = (config: WhatsAppConfig) => WhatsAppTransport;

@@ -10,6 +10,7 @@ import type {
   MessageAuthor,
   MessageKind,
   MessageMedia,
+  Transcription,
 } from "./types";
 
 export interface InboundInput {
@@ -53,6 +54,9 @@ export interface ConversationStore {
     status: DeliveryStatus,
     error?: string,
   ): Promise<void>;
+
+  /** Stores how transcribing a voice message went, and its text if it worked. */
+  setTranscription(messageId: string, transcription: Transcription, text?: string): Promise<void>;
 
   /** Drops every message. Refused for any database but the local stack. */
   reset(): Promise<void>;

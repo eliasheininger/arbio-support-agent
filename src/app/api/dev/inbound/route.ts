@@ -19,8 +19,14 @@ import {
   isSimulatorEnabled,
   resolveConfig,
 } from "@/lib/whatsapp";
-import { inboundImagePayload, inboundTextPayload } from "@/lib/whatsapp/fixtures";
+import {
+  inboundImagePayload,
+  inboundTextPayload,
+  inboundVoicePayload,
+} from "@/lib/whatsapp/fixtures";
+import { putSimulatedMedia } from "@/lib/whatsapp/simulated";
 import { deliverToWebhook } from "@/lib/whatsapp/simulator";
+import { VOICE_MAX_BYTES } from "@/lib/whatsapp/types";
 
 interface InboundBody {
   waId?: unknown;
@@ -28,6 +34,9 @@ interface InboundBody {
   body?: unknown;
   kind?: unknown;
   caption?: unknown;
+  /** For `kind: "voice"`: the recording, base64, and its type. */
+  audio?: unknown;
+  mimeType?: unknown;
   /** Reuse a message id to prove duplicates are ignored. */
   messageId?: unknown;
 }
@@ -71,10 +80,28 @@ export async function POST(request: NextRequest): Promise<Response> {
     typeof input.profileName === "string" && input.profileName.trim().length > 0
       ? input.profileName.trim()
       : undefined;
-  const kind = input.kind === "image" ? "image" : "text";
+  const kind = input.kind === "image" || input.kind === "voice" ? input.kind : "text";
 
-  const payload =
-    kind === "image"
+  let recording: ArrayBuffer | undefined;
+  if (kind === "voice") {
+    const bytes = Buffer.from(typeof input.audio === "string" ? input.audio : "", "base64");
+    if (bytes.byteLength === 0 || bytes.byteLength > VOICE_MAX_BYTES) {
+      return Response.json(
+        { error: `audio must be base64 and at most ${VOICE_MAX_BYTES} bytes` },
+        { status: 400 },
+      );
+    }
+    recording = new Uint8Array(bytes).buffer;
+  }
+
+  const payload = recording
+    ? inboundVoicePayload(config, {
+        waId,
+        profileName,
+        mediaId: putSimulatedMedia(recording),
+        mimeType: typeof input.mimeType === "string" ? input.mimeType : "audio/wav",
+      })
+    : kind === "image"
       ? inboundImagePayload(config, {
           waId,
           profileName,
