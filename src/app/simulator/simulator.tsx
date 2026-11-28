@@ -26,6 +26,8 @@ import {
   TriangleExclamationPoint,
 } from "lucide-react";
 
+import { cn } from "cn";
+
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -411,6 +413,52 @@ export function Simulator({
               Replay last message
             </Button>
           </div>
+
+          {(transcript?.conversations.length ?? 0) > 0 && (
+            <div className="flex flex-col gap-2 rounded-xl border bg-card p-4">
+              <span className="text-xs font-medium text-muted-foreground">
+                Conversations ({transcript?.conversations.length}) — most
+                recently active first
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {transcript?.conversations.map((entry) => {
+                  const isCurrent = entry.waId === waId;
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => {
+                        setWaId(entry.waId);
+                        setProfileName(entry.profileName ?? "");
+                        setDraft("");
+                        setError(null);
+                      }}
+                      aria-current={isCurrent ? "true" : undefined}
+                      className={cn(
+                        "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
+                        isCurrent
+                          ? "border-foreground/30 bg-muted"
+                          : "hover:bg-muted/60",
+                      )}
+                    >
+                      <span className="font-medium">
+                        {entry.profileName ?? `+${entry.waId}`}
+                      </span>
+                      <span className="font-mono text-muted-foreground">
+                        {entry.waId.slice(-4)}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {entry.messages.length} msg
+                      </span>
+                      {!entry.serviceWindow.open && (
+                        <span className="text-muted-foreground">· closed</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex-1 overflow-hidden rounded-xl border bg-card">
             <div className="flex items-center justify-between border-b px-4 py-2.5">
