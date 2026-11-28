@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -16,17 +17,34 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { ChatPanel } from "@/components/dashboard/chat-panel";
 import { ContextPanel } from "@/components/dashboard/context-panel";
 import { ConversationNav } from "@/components/dashboard/conversation-nav";
 import type {
+  ActiveAction,
   ApprovalRequest,
   Conversation,
   ConversationMode,
+  Message,
 } from "@/lib/domain/types";
+import { localTimestamp } from "@/lib/time";
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
+
+/**
+ * How long an approved vendor request takes to come back.
+ *
+ * A stand-in for the real integration: today nothing actually calls a plumber,
+ * so the dashboard fakes the callback to show the full lifecycle. When the
+ * agent runtime owns this, the completion arrives from the store instead and
+ * this constant goes away.
+ */
+const VENDOR_CALLBACK_MS = 6000;
 
 interface Panes {
   nav: boolean;
@@ -112,11 +130,7 @@ export function Workspace({
   defaultConversationId,
 }: WorkspaceProps) {
   const [selectedId, setSelectedId] = useState(defaultConversationId);
-  const panes = useSyncExternalStore(
-    subscribeToPanes,
-    readPanes,
-    serverPanes,
-  );
+  const panes = useSyncExternalStore(subscribeToPanes, readPanes, serverPanes);
   const { nav: navOpen, context: contextOpen } = panes;
 
   const toggleNav = useCallback(
@@ -130,10 +144,21 @@ export function Workspace({
 
   // Approval decisions are local for now; they will move to the store once
   // the agent runtime can act on them.
-  const [decisions, setDecisions] = useState<Record<string, ApprovalStatus>>({});
+  const [decisions, setDecisions] = useState<Record<string, ApprovalStatus>>(
+    {},
+  );
 
   // Mode is per conversation: taking one off the agent leaves the others alone.
   const [modes, setModes] = useState<Record<string, ConversationMode>>({});
+
+  // What an approval produced: the line the agent sent the guest, and the work
+  // it is now carrying out. Local until the agent runtime owns this.
+  const [outcomes, setOutcomes] = useState<
+    Record<string, { messages: Message[]; actions: ActiveAction[] }>
+  >({});
+
+  const timers = useRef<number[]>([]);
+  useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -151,23 +176,212 @@ export function Workspace({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [toggleNav, toggleContext]);
 
-  const selected = useMemo(() => {
-    const match = conversations.find((c) => c.id === selectedId);
-    const base = match ?? conversations[0];
-    const status = decisions[base.approval?.id ?? ""];
-    return {
-      ...base,
-      mode: modes[base.id] ?? base.mode,
-      approval:
-        base.approval && status
-          ? { ...base.approval, status }
-          : base.approval,
-    };
-  }, [conversations, selectedId, decisions, modes]);
+  /**
+   * Every conversation with the local decisions applied, not just the open
+   * one — the navigation needs to know which conversations have work running
+   * so it can say so.
+   */
+  const merged = useMemo(
+    () =>
+      conversations.map((conversation) => {
+        const outcome = outcomes[conversation.id];
+        const status = decisions[conversation.approval?.id ?? ""];
+        return {
+          ...conversation,
+          mode: modes[conversation.id] ?? conversation.mode,
+          messages: outcome
+            ? [...conversation.messages, ...outcome.messages]
+            : conversation.messages,
+          activeActions: outcome
+            ? [...conversation.activeActions, ...outcome.actions]
+            : conversation.activeActions,
+          approval:
+            conversation.approval && status
+              ? { ...conversation.approval, status }
+              : conversation.approval,
+        };
+      }),
+    [conversations, outcomes, decisions, modes],
+  );
+
+  const selected = useMemo(
+    () => merged.find((c) => c.id === selectedId) ?? merged[0],
+    [merged, selectedId],
+  );
 
   const decide = useCallback((id: string, status: ApprovalStatus) => {
     setDecisions((current) => ({ ...current, [id]: status }));
   }, []);
+
+  /**
+   * Approving is not just a state flip: the agent tells the guest what is
+   * happening and starts the work, which the operator then watches in the
+   * context panel. No time is promised — only that it is under way.
+   */
+  const approve = useCallback(
+    (conversation: Conversation, approval: ApprovalRequest) => {
+      decide(approval.id, "approved");
+
+      const subject = approval.subject.toLowerCase();
+      const startedAt = localTimestamp();
+
+      const message: Message = {
+        id: `${approval.id}-confirmation`,
+        kind: "text",
+        author: "agent",
+        body: `We are contacting a ${subject} for you — I will confirm as soon as it is arranged.`,
+        sentAt: startedAt,
+      };
+
+      const action: ActiveAction = {
+        id: `${approval.id}-active`,
+        action: approval.action,
+        label: `Contacting ${subject}`,
+        outcomeLabel: `Contacted ${subject}`,
+        detail: `${approval.vendor.name} · ${approval.vendor.distanceKm} km away`,
+        startedAt,
+        status: "in_progress",
+      };
+
+      setOutcomes((current) => {
+        const previous = current[conversation.id] ?? {
+          messages: [],
+          actions: [],
+        };
+        return {
+          ...current,
+          [conversation.id]: {
+            messages: [...previous.messages, message],
+            actions: [...previous.actions, action],
+          },
+        };
+      });
+
+      // The vendor comes back: the action settles and the agent relays what it
+      // was told. Relaying a confirmed time is fine — inventing one is not.
+      const timer = window.setTimeout(() => {
+        const completedAt = localTimestamp();
+
+        setOutcomes((current) => {
+          const previous = current[conversation.id];
+          if (!previous) return current;
+          return {
+            ...current,
+            [conversation.id]: {
+              messages: [
+                ...previous.messages,
+                {
+                  id: `${approval.id}-update`,
+                  kind: "text",
+                  author: "agent",
+                  body: `The ${subject} has confirmed — they will be with you in about 30 minutes.`,
+                  sentAt: completedAt,
+                },
+              ],
+              actions: previous.actions.map((existing) =>
+                existing.id === action.id
+                  ? {
+                      ...existing,
+                      status: "done" as const,
+                      completedAt,
+                      update: "Arriving in about 30 minutes",
+                    }
+                  : existing,
+              ),
+            },
+          };
+        });
+      }, VENDOR_CALLBACK_MS);
+
+      timers.current.push(timer);
+    },
+    [decide],
+  );
+
+  const setMessageStatus = useCallback(
+    (
+      conversationId: string,
+      messageId: string,
+      status: NonNullable<Message["status"]>,
+    ) => {
+      setOutcomes((current) => {
+        const previous = current[conversationId];
+        if (!previous) return current;
+        return {
+          ...current,
+          [conversationId]: {
+            ...previous,
+            messages: previous.messages.map((message) =>
+              message.id === messageId ? { ...message, status } : message,
+            ),
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  /**
+   * An operator writing to the guest themselves.
+   *
+   * The message goes into the transcript straight away so the screen stays
+   * responsive, then the gateway call catches up. Seeded conversations have no
+   * `waId` — the gateway has never heard of them — so for those the send stops
+   * at the transcript rather than posting a request that can only 409.
+   */
+  const sendMessage = useCallback(
+    (body: string) => {
+      const conversation = selected;
+      const sentAt = localTimestamp();
+      const messageId = `operator-${sentAt}-${body.length}`;
+
+      // Writing to the guest yourself is the handover. Leaving the agent on
+      // auto would have the two of them answering over each other.
+      if (conversation.mode === "auto") {
+        setModes((current) => ({ ...current, [conversation.id]: "manual" }));
+      }
+
+      const message: Message = {
+        id: messageId,
+        kind: "text",
+        author: "operator",
+        body,
+        sentAt,
+        status: conversation.waId ? "sending" : "sent",
+      };
+
+      setOutcomes((current) => {
+        const previous = current[conversation.id] ?? {
+          messages: [],
+          actions: [],
+        };
+        return {
+          ...current,
+          [conversation.id]: {
+            ...previous,
+            messages: [...previous.messages, message],
+          },
+        };
+      });
+
+      if (!conversation.waId) return;
+
+      void fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ waId: conversation.waId, body }),
+      })
+        .then((response) =>
+          setMessageStatus(
+            conversation.id,
+            messageId,
+            response.ok ? "sent" : "failed",
+          ),
+        )
+        .catch(() => setMessageStatus(conversation.id, messageId, "failed"));
+    },
+    [selected, setMessageStatus],
+  );
 
   return (
     <ResizablePanelGroup
@@ -178,7 +392,7 @@ export function Workspace({
         <>
           <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
             <ConversationNav
-              conversations={conversations}
+              conversations={merged}
               selectedId={selected.id}
               onSelect={setSelectedId}
             />
@@ -199,8 +413,11 @@ export function Workspace({
         >
           <ChatPanel
             conversation={selected}
-            onApprove={(id) => decide(id, "approved")}
+            onApprove={() => {
+              if (selected.approval) approve(selected, selected.approval);
+            }}
             onDecline={(id) => decide(id, "declined")}
+            onSend={sendMessage}
             onModeChange={(mode) =>
               setModes((current) => ({ ...current, [selected.id]: mode }))
             }

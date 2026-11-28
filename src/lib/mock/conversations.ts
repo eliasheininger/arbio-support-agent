@@ -70,6 +70,7 @@ const nauen: Conversation = {
   approval: {
     id: "a1",
     action: "request_vendor",
+    subject: "Plumber",
     title: 'Agent wants to contact "Plumber"',
     rationale:
       "The guest reported water collecting below the sink and supplied a photo. This likely requires an on-site professional.",
@@ -80,6 +81,7 @@ const nauen: Conversation = {
     ],
     status: "pending",
   },
+  activeActions: [],
   resolution: steps(0),
 };
 
@@ -158,18 +160,51 @@ function placeholder(
         sentAt: at("14:03"),
       },
     ],
+    activeActions: [],
     resolution: steps(doneCount),
   };
 }
 
 export const CONVERSATIONS: Conversation[] = [
   nauen,
-  placeholder("na", OTHERS[0].title, OTHERS[0].property, OTHERS[0].tenant, "needs_attention", true, 1),
-  placeholder("na", OTHERS[1].title, OTHERS[1].property, OTHERS[1].tenant, "needs_attention", true, 1),
-  ...OTHERS.slice(2).map((o, i) =>
-    placeholder("og", o.title, o.property, o.tenant, "ongoing", false, 2 + (i % 3)),
+  placeholder(
+    "na",
+    OTHERS[0].title,
+    OTHERS[0].property,
+    OTHERS[0].tenant,
+    "needs_attention",
+    true,
+    1,
   ),
-  placeholder("cl", nauen.title, "Berlin Terrasse", "Nina Kowalski", "closed", false, 6),
+  placeholder(
+    "na",
+    OTHERS[1].title,
+    OTHERS[1].property,
+    OTHERS[1].tenant,
+    "needs_attention",
+    true,
+    1,
+  ),
+  ...OTHERS.slice(2).map((o, i) =>
+    placeholder(
+      "og",
+      o.title,
+      o.property,
+      o.tenant,
+      "ongoing",
+      false,
+      2 + (i % 3),
+    ),
+  ),
+  placeholder(
+    "cl",
+    nauen.title,
+    "Berlin Terrasse",
+    "Nina Kowalski",
+    "closed",
+    false,
+    6,
+  ),
   ...OTHERS.map((o) =>
     placeholder("cl", o.title, o.property, o.tenant, "closed", false, 6),
   ),

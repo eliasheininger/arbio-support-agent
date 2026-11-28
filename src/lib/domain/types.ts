@@ -22,6 +22,13 @@ interface MessageBase {
   author: MessageAuthor;
   /** ISO 8601. Rendered as a local time next to the bubble. */
   sentAt: string;
+  /**
+   * Delivery state for messages we sent. Absent on inbound ones, and on
+   * seeded history where it would be noise. A failure is shown rather than
+   * swallowed — an operator who thinks they replied and did not is the worst
+   * outcome this screen can produce.
+   */
+  status?: "sending" | "sent" | "failed";
 }
 
 export interface TextMessage extends MessageBase {
@@ -55,6 +62,12 @@ export interface ApprovalRequest {
   id: string;
   /** The tool the agent wants to call, e.g. `request_vendor`. */
   action: string;
+  /**
+   * What the action is about, in the tenant's words — "Plumber", "Locksmith".
+   * Held separately from `title` so the confirmation sent to the guest can be
+   * composed rather than parsed back out of a sentence.
+   */
+  subject: string;
   /** Operator-facing headline, e.g. `Agent wants to contact "Plumber"`. */
   title: string;
   /** The agent's reasoning, in plain language. */
@@ -66,6 +79,38 @@ export interface ApprovalRequest {
   };
   facts: ApprovalFact[];
   status: "pending" | "approved" | "declined";
+}
+
+/**
+ * Something the agent is doing right now, after an operator let it through.
+ *
+ * An approved action is not an instant one — a plumber has to be reached, a
+ * refund has to clear. This is what the operator sees in the meantime, so an
+ * approval does not simply vanish with nothing to show for it.
+ */
+export type ActiveActionStatus = "in_progress" | "done" | "failed";
+
+export interface ActiveAction {
+  id: string;
+  /** The tool that was approved, e.g. `request_vendor`. */
+  action: string;
+  /** Operator-facing line while it runs, e.g. "Contacting plumber". */
+  label: string;
+  /**
+   * Replaces `label` once the action settles, e.g. "Contacted plumber".
+   * Held rather than derived so each tool can word its own outcome.
+   */
+  outcomeLabel?: string;
+  /** Supporting detail, e.g. "Müller Sanitär · 4.8 km away". */
+  detail?: string;
+  /**
+   * What came back, e.g. "Arriving in about 30 minutes". This is the part
+   * worth reading — the reason an operator looks at a finished action at all.
+   */
+  update?: string;
+  startedAt: string;
+  completedAt?: string;
+  status: ActiveActionStatus;
 }
 
 /** One step in the ticket's resolution checklist. */
@@ -92,6 +137,12 @@ export interface ConversationDetails {
 
 export interface Conversation {
   id: string;
+  /**
+   * The tenant's WhatsApp id, once this conversation is backed by the real
+   * store. Absent on seeded fixtures, which is what keeps the dashboard from
+   * posting to the gateway for a conversation the gateway has never seen.
+   */
+  waId?: string;
   title: string;
   status: ConversationStatus;
   /** Drives the blue dot in the navigation. */
@@ -101,6 +152,8 @@ export interface Conversation {
   messages: Message[];
   /** Present when the agent is waiting on a human decision. */
   approval?: ApprovalRequest;
+  /** Approved actions the agent is still carrying out. */
+  activeActions: ActiveAction[];
   resolution: ResolutionStep[];
 }
 
