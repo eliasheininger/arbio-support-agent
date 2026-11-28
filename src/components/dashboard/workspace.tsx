@@ -16,15 +16,22 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { ChatPanel } from "@/components/dashboard/chat-panel";
 import { ContextPanel } from "@/components/dashboard/context-panel";
 import { ConversationNav } from "@/components/dashboard/conversation-nav";
 import type {
+  ActiveAction,
   ApprovalRequest,
   Conversation,
   ConversationMode,
+  Message,
 } from "@/lib/domain/types";
+import { localTimestamp } from "@/lib/time";
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
 
@@ -112,11 +119,7 @@ export function Workspace({
   defaultConversationId,
 }: WorkspaceProps) {
   const [selectedId, setSelectedId] = useState(defaultConversationId);
-  const panes = useSyncExternalStore(
-    subscribeToPanes,
-    readPanes,
-    serverPanes,
-  );
+  const panes = useSyncExternalStore(subscribeToPanes, readPanes, serverPanes);
   const { nav: navOpen, context: contextOpen } = panes;
 
   const toggleNav = useCallback(
@@ -130,10 +133,18 @@ export function Workspace({
 
   // Approval decisions are local for now; they will move to the store once
   // the agent runtime can act on them.
-  const [decisions, setDecisions] = useState<Record<string, ApprovalStatus>>({});
+  const [decisions, setDecisions] = useState<Record<string, ApprovalStatus>>(
+    {},
+  );
 
   // Mode is per conversation: taking one off the agent leaves the others alone.
   const [modes, setModes] = useState<Record<string, ConversationMode>>({});
+
+  // What an approval produced: the line the agent sent the guest, and the work
+  // it is now carrying out. Local until the agent runtime owns this.
+  const [outcomes, setOutcomes] = useState<
+    Record<string, { messages: Message[]; actions: ActiveAction[] }>
+  >({});
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -155,19 +166,70 @@ export function Workspace({
     const match = conversations.find((c) => c.id === selectedId);
     const base = match ?? conversations[0];
     const status = decisions[base.approval?.id ?? ""];
+    const outcome = outcomes[base.id];
     return {
       ...base,
       mode: modes[base.id] ?? base.mode,
+      messages: outcome
+        ? [...base.messages, ...outcome.messages]
+        : base.messages,
+      activeActions: outcome
+        ? [...base.activeActions, ...outcome.actions]
+        : base.activeActions,
       approval:
-        base.approval && status
-          ? { ...base.approval, status }
-          : base.approval,
+        base.approval && status ? { ...base.approval, status } : base.approval,
     };
-  }, [conversations, selectedId, decisions, modes]);
+  }, [conversations, selectedId, decisions, modes, outcomes]);
 
   const decide = useCallback((id: string, status: ApprovalStatus) => {
     setDecisions((current) => ({ ...current, [id]: status }));
   }, []);
+
+  /**
+   * Approving is not just a state flip: the agent tells the guest what is
+   * happening and starts the work, which the operator then watches in the
+   * context panel. No time is promised — only that it is under way.
+   */
+  const approve = useCallback(
+    (conversation: Conversation, approval: ApprovalRequest) => {
+      decide(approval.id, "approved");
+
+      const subject = approval.subject.toLowerCase();
+      const startedAt = localTimestamp();
+
+      const message: Message = {
+        id: `${approval.id}-confirmation`,
+        kind: "text",
+        author: "agent",
+        body: `We are contacting a ${subject} for you — I will confirm as soon as it is arranged.`,
+        sentAt: startedAt,
+      };
+
+      const action: ActiveAction = {
+        id: `${approval.id}-active`,
+        action: approval.action,
+        label: `Contacting ${subject}`,
+        detail: `${approval.vendor.name} · ${approval.vendor.distanceKm} km away`,
+        startedAt,
+        status: "in_progress",
+      };
+
+      setOutcomes((current) => {
+        const previous = current[conversation.id] ?? {
+          messages: [],
+          actions: [],
+        };
+        return {
+          ...current,
+          [conversation.id]: {
+            messages: [...previous.messages, message],
+            actions: [...previous.actions, action],
+          },
+        };
+      });
+    },
+    [decide],
+  );
 
   return (
     <ResizablePanelGroup
@@ -199,7 +261,9 @@ export function Workspace({
         >
           <ChatPanel
             conversation={selected}
-            onApprove={(id) => decide(id, "approved")}
+            onApprove={() => {
+              if (selected.approval) approve(selected, selected.approval);
+            }}
             onDecline={(id) => decide(id, "declined")}
             onModeChange={(mode) =>
               setModes((current) => ({ ...current, [selected.id]: mode }))

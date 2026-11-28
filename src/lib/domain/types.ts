@@ -55,6 +55,12 @@ export interface ApprovalRequest {
   id: string;
   /** The tool the agent wants to call, e.g. `request_vendor`. */
   action: string;
+  /**
+   * What the action is about, in the tenant's words — "Plumber", "Locksmith".
+   * Held separately from `title` so the confirmation sent to the guest can be
+   * composed rather than parsed back out of a sentence.
+   */
+  subject: string;
   /** Operator-facing headline, e.g. `Agent wants to contact "Plumber"`. */
   title: string;
   /** The agent's reasoning, in plain language. */
@@ -66,6 +72,25 @@ export interface ApprovalRequest {
   };
   facts: ApprovalFact[];
   status: "pending" | "approved" | "declined";
+}
+
+/**
+ * Something the agent is doing right now, after an operator let it through.
+ *
+ * An approved action is not an instant one — a plumber has to be reached, a
+ * refund has to clear. This is what the operator sees in the meantime, so an
+ * approval does not simply vanish with nothing to show for it.
+ */
+export interface ActiveAction {
+  id: string;
+  /** The tool that was approved, e.g. `request_vendor`. */
+  action: string;
+  /** Operator-facing line, e.g. "Contacting plumber". */
+  label: string;
+  /** Supporting detail, e.g. "Müller Sanitär · 4.8 km away". */
+  detail?: string;
+  startedAt: string;
+  status: "in_progress" | "done" | "failed";
 }
 
 /** One step in the ticket's resolution checklist. */
@@ -101,6 +126,8 @@ export interface Conversation {
   messages: Message[];
   /** Present when the agent is waiting on a human decision. */
   approval?: ApprovalRequest;
+  /** Approved actions the agent is still carrying out. */
+  activeActions: ActiveAction[];
   resolution: ResolutionStep[];
 }
 
