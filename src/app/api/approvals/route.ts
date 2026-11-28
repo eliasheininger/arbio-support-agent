@@ -91,21 +91,21 @@ export async function POST(request: NextRequest): Promise<Response> {
     const codes = reservation
       ? getAccessCodesForReservation(reservation.reservationId)
       : [];
-    // Pick by the window the code is actually good for, not by its status
-    // label: the dataset marks a code "scheduled" right up until check-in, so
-    // matching on "active" finds nothing and quietly falls through to
-    // whichever code happens to be first.
-    const now = snapshotNow().getTime();
+    // Pick by the window the code is good for, not by its status label: the
+    // dataset marks a code "scheduled" right up until check-in, so matching
+    // on "active" finds nothing.
+    //
+    // Compared by date rather than by the minute. The snapshot is pinned to
+    // one morning while the situations play out across the day — S02's guest
+    // arrives at 23:40 on a code valid from 15:00 — so a minute-precise test
+    // against a 10:00 clock would refuse a code that is good tonight.
+    const today = snapshotNow().toISOString().slice(0, 10);
     const valid = codes.filter((code) => {
-      const from = code.validFrom
-        ? new Date(code.validFrom).getTime()
-        : -Infinity;
-      const until = code.validUntil
-        ? new Date(code.validUntil).getTime()
-        : Infinity;
-      return now >= from && now <= until;
+      const from = code.validFrom?.slice(0, 10) ?? "0000-00-00";
+      const until = code.validUntil?.slice(0, 10) ?? "9999-99-99";
+      return from <= today && today <= until;
     });
-    const usable = valid[0] ?? codes[0];
+    const usable = valid[0];
 
     if (usable?.code) {
       const sent = await sendText({
