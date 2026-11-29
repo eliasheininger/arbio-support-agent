@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "tsx --test tests/*.test.ts",
     "whatsapp:setup": "node scripts/whatsapp-setup.mjs",
     "vonage:setup": "node scripts/vonage-setup.mjs",
     "db:start": "supabase start",
@@ -40,6 +41,7 @@
     "eslint-config-next": "16.4.6",
     "supabase": "3.1.0",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
