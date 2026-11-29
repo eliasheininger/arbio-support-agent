@@ -223,6 +223,24 @@ export const reservations = (): Reservation[] =>
   load<Reservation[]>("reservations");
 export const knowledge = (): KnowledgeEntry[] =>
   load<KnowledgeEntry[]>("knowledge");
+interface StoredThread {
+  reservationResourceId?: string | null;
+  messages?: { body?: string; sentBy?: string }[];
+}
+
+/**
+ * The automatic messages sent for one reservation, oldest first.
+ *
+ * These carry door codes and Wi-Fi passwords. Only the release of an approved
+ * access request may read them; no tool does.
+ */
+export const guideMessages = (reservationId: string): string[] =>
+  load<StoredThread[]>("conversations")
+    .filter((thread) => thread.reservationResourceId === reservationId)
+    .flatMap((thread) => thread.messages ?? [])
+    .filter((message) => message.sentBy === "Arbio (automatic message)")
+    .map((message) => message.body ?? "");
+
 export const jobs = (): Job[] => load<Job[]>("cleaning_and_repairs");
 export const people = (): Person[] => load<Person[]>("people");
 

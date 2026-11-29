@@ -508,6 +508,31 @@ export function getWifiCredentialsForUnit(
 }
 
 /**
+ * Secret: the keypad code shared by everyone in the building, where there is
+ * one. Only called after a human approves `request_access_code`.
+ */
+export function getBuildingDoorCode(
+  unitId: string,
+):
+  | { code: string; instructions?: string | null; note?: string | null }
+  | undefined {
+  const unit = units().find((u) => u.resourceId === unitId);
+  if (!unit) return undefined;
+  const step = inheritedCheckInSteps(unit).find(
+    (candidate) =>
+      candidate.accessPoint === "building_door" &&
+      candidate.lock?.type === "keypad" &&
+      candidate.lock.defaultCode,
+  );
+  if (!step?.lock?.defaultCode) return undefined;
+  return {
+    code: step.lock.defaultCode,
+    instructions: step.accessMethods?.[0]?.instructions ?? null,
+    note: step.lock.additionalInfo ?? null,
+  };
+}
+
+/**
  * Secret: key box code (if stored on the unit or building check-in steps).
  *
  * Only called after a human approves `request_access_code` for `key_box_code`.
