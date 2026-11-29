@@ -118,6 +118,12 @@ export interface CloseSuggestion {
   /** What the guest confirmed, in the agent's words. Shown on the card. */
   reason: string;
   at: string;
+  /**
+   * Who is asking. `agent`: it thinks the guest is satisfied. `returning`: the
+   * guest wrote again after a long silence, and only a person can say whether
+   * the earlier case is over or still going.
+   */
+  kind?: "agent" | "returning";
 }
 
 export interface StoredAction {
@@ -471,7 +477,11 @@ function recomputeAttention(state: AgentState): void {
   const openTask = state.actions.some(
     (a) => a.executor === "human" && a.status === "in_progress",
   );
-  state.needsAttention = openApproval || openTask;
+  // An unanswered close question is a person's to answer too. Without it, any
+  // recompute — an approval decided, a task done — dropped the flag while
+  // the card was still waiting.
+  const openQuestion = Boolean(state.closeSuggestion);
+  state.needsAttention = openApproval || openTask || openQuestion;
   if (!state.needsAttention) state.attentionReason = undefined;
 }
 
@@ -1189,7 +1199,11 @@ export function advancePhase(
     if (state.closedAt) {
       state.closedAt = undefined;
       delete state.progress.closed;
-      state.closeSuggestion = undefined;
+      // The agent's own "is this done?" is answered by the new issue. The
+      // returning-guest question is not: it is asked because of this message.
+      if (state.closeSuggestion?.kind !== "returning") {
+        state.closeSuggestion = undefined;
+      }
       // Only when this is what reopens the case. After an escalation the
       // attention flag is the handover's, and recomputing it from approvals
       // and tasks alone would take an emergency out of Need Attention.
@@ -1356,6 +1370,40 @@ export function reopenCase(conversationId: string): void {
 }
 
 /** The operator says "not yet". The case stays open and stays theirs. */
+/**
+ * The guest wrote again after a long silence: ask a person about the case.
+ *
+ * After a day or more, a new message is as likely to be a fresh problem — or
+ * a "thanks, all fine" — as more of the old one, and the agent carrying on
+ * as if nothing happened leaves nobody deciding. So the case goes to Need
+ * Attention with the close question on it: close the ticket, or keep it
+ * open. The agent still answers the guest meanwhile.
+ *
+ * When work is still open the case is not over by definition, so there is
+ * nothing to ask; it is flagged with the reason instead.
+ */
+export function askAfterSilence(
+  conversationId: string,
+  quietFor: string,
+): void {
+  const state = stateFor(conversationId);
+  const reason = `The guest wrote again after ${quietFor} without a message.`;
+  if (unfinishedWork(state)) {
+    state.needsAttention = true;
+    state.attentionReason = `Guest wrote again after ${quietFor}`;
+    touch(conversationId);
+    return;
+  }
+  state.closeSuggestion = {
+    reason: `${reason} Is the earlier case finished?`,
+    at: new Date().toISOString(),
+    kind: "returning",
+  };
+  state.needsAttention = true;
+  state.attentionReason = `Guest wrote again after ${quietFor}`;
+  touch(conversationId);
+}
+
 export function dismissCloseSuggestion(conversationId: string): void {
   const state = stateFor(conversationId);
   state.closeSuggestion = undefined;

@@ -282,9 +282,13 @@ export function ChatPanel({
                 />
               </div>
             )}
-          {/* Manual mode only, and never beside a pending approval — the
-              agent will not propose closing while something is still open. */}
-          {conversation.mode === "manual" && conversation.closeSuggestion && (
+          {/* The agent's "is this done?" shows in manual mode only, and never
+              beside a pending approval — the agent will not propose closing
+              while something is still open. The returning-guest question
+              shows in either mode: it is asked of a person whoever answers. */}
+          {conversation.closeSuggestion &&
+            (conversation.mode === "manual" ||
+              conversation.closeSuggestion.kind === "returning") && (
             <div className="pointer-events-auto">
               <CloseCard
                 suggestion={conversation.closeSuggestion}
