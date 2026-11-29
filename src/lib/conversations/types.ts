@@ -34,7 +34,17 @@ export interface Transcription {
 
 /** Our own copy of a file a tenant sent, or why there is none. */
 export type StoredFile =
-  | { state: "saved"; bucket: string; path: string }
+  | {
+      state: "saved";
+      bucket: string;
+      path: string;
+      /**
+       * What the stored object is, which is not always what the guest sent: a
+       * HEIC is saved as JPEG so browsers and the model can read it. Absent on
+       * photos saved before this existed; those are what `mimeType` says.
+       */
+      contentType?: string;
+    }
   | { state: "failed"; error: string };
 
 /** Where the browser loads a saved photo from. Undefined when there is none. */
