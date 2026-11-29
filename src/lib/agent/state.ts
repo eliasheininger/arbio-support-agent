@@ -17,7 +17,11 @@
 
 import { randomUUID } from "node:crypto";
 
-import { deleteCaseState, loadAllCaseState, saveCaseState } from "./state-store";
+import {
+  deleteCaseState,
+  loadCaseStateChangedSince,
+  saveCaseState,
+} from "./state-store";
 
 /**
  * `withdrawn`: the agent took the request back before anyone decided, because
@@ -289,31 +293,53 @@ function store(): Store {
 /* Durability ------------------------------------------------------------- */
 
 /**
- * Fill the map from Postgres, once per process.
+ * Bring the map up to date with Postgres.
  *
- * Memoised on the promise rather than a boolean, so a burst of requests
- * during a cold start all wait on the same query instead of racing to run
- * it. Entry points await this before touching state; everything below it
+ * Every process keeps the cases in memory, and any process can change one:
+ * the webhook that ran a turn, a dashboard on someone's laptop, a colleague's
+ * dev server on the same database. Loading once at start — what this used
+ * to do — left each serving a frozen copy, so an approval created by another
+ * process never reached the dashboard that should have shown it, and the
+ * next save from the stale copy could erase it.
+ *
+ * So entry points await this before touching state, and it reads the rows
+ * written since its last read — at most once a second, and one query shared
+ * by every request that arrives meanwhile. A row replaces the copy in memory
+ * unless this process has a change to it that is not saved yet, or is being
+ * saved: that one is newer than the row, and replacing it would undo a live
+ * decision.
+ *
+ * What this does not close: two processes changing the same case within a
+ * second of each other still end with the later save. Everything below this
  * stays synchronous, which is what keeps the tools simple.
  */
-let hydration: Promise<void> | undefined;
+const REFRESH_INTERVAL_MS = 1000;
+let refreshing: Promise<void> | undefined;
+let lastRefreshAt = 0;
+let watermark: Date | undefined;
 
 export function ensureStateLoaded(): Promise<void> {
-  hydration ??= loadAllCaseState()
-    .then((loaded) => {
+  if (refreshing) return refreshing;
+  if (Date.now() - lastRefreshAt < REFRESH_INTERVAL_MS) return Promise.resolve();
+  lastRefreshAt = Date.now();
+  refreshing = loadCaseStateChangedSince(watermark)
+    .then(({ states, latest }) => {
       const { byConversation } = store();
-      for (const [id, state] of loaded) {
-        // Anything written since the process started wins: it is newer than
-        // the row, and overwriting it here would undo a live decision.
-        if (!byConversation.has(id)) byConversation.set(id, heal(state));
+      for (const [id, state] of states) {
+        if (dirty.has(id) || saving.has(id)) continue;
+        byConversation.set(id, heal(state));
       }
+      watermark = latest;
     })
     .catch((cause) => {
       // Already logged in the store. Swallowed here so a database that is
       // down degrades to memory rather than failing every request.
-      console.error("[agent-state] hydration failed", cause);
+      console.error("[agent-state] refresh failed", cause);
+    })
+    .finally(() => {
+      refreshing = undefined;
     });
-  return hydration;
+  return refreshing;
 }
 
 /**
@@ -324,6 +350,8 @@ export function ensureStateLoaded(): Promise<void> {
  * attention flag — and that is one row, not four round trips.
  */
 const dirty = new Set<string>();
+/** Written to Postgres right now: the row may still be older than memory. */
+const saving = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flush(): void {
@@ -340,9 +368,15 @@ export async function flushState(): Promise<void> {
   const ids = [...dirty];
   dirty.clear();
   await Promise.all(
-    ids.map((id) => {
+    ids.map(async (id) => {
       const state = store().byConversation.get(id);
-      return state ? saveCaseState(id, state) : undefined;
+      if (!state) return;
+      saving.add(id);
+      try {
+        await saveCaseState(id, state);
+      } finally {
+        saving.delete(id);
+      }
     }),
   );
 }
