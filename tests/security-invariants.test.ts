@@ -93,7 +93,9 @@ describe("Security invariant 1: no secrets in LLM read views", () => {
   });
 
   it("searchOpsEmails redacts door codes and email addresses while keeping notices", () => {
-    const codeEmails = searchOpsEmails("Türcode");
+    const codeEmails = searchOpsEmails("Türcode", {
+      unitId: "unt-467bd4d4d64f", // Kanalblick 1.2
+    });
     assert.ok(codeEmails.length > 0, "expected door-code notice email");
     const serialized = JSON.stringify(codeEmails);
     assert.ok(!serialized.includes("8124"), "ops email leaked door code 8124#");
@@ -214,6 +216,9 @@ describe("Security invariant 4: code-enforced gating, handover, and closure guar
           { what: "key_box_code", reason: "Smart lock battery dead" },
         ],
         ["offer_move", { reason: "No heating until Monday", nights: 2 }],
+        ["change_booking", { change: "late_checkout", detail: "until 14:00" }],
+        ["change_booking", { change: "extend_stay", detail: "2 nights" }],
+        ["change_booking", { change: "early_checkin", detail: "09:00" }],
         ["contact_owner", { subject: "Boiler replacement", reason: "Over budget" }],
       ];
 

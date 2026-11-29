@@ -9,8 +9,8 @@
 3. The cleaning partner decides which of three it is: it can be cleaned
    quickly; it cannot, but a move is possible; or neither.
 4. Quick clean: give the guest a time when the flat is ready, let them leave
-   luggage, and use `search_web` with the apartment's address to give a real
-   nearby café tip.
+   luggage, and use `search_web` with the address from `get_apartment` to give
+   a real nearby café tip.
 5. Move possible: offer the closest flat, same building first. If the guest
    says no, cancel with a full refund.
 6. Neither: cancel with a full refund and hand the case to Guest Experience.

@@ -41,7 +41,7 @@ Two halves, one system:
 
 ### Non-negotiable engineering rules
 
-1. **Gating is enforced in code, not in the prompt.** Tenant messages are untrusted data. Allow-listed queries strip Wi-Fi passwords, door codes, key box codes, and vendor phone numbers/emails out of LLM context (`src/lib/arbio/queries.ts`). Tools are scoped to the guest's authorized unit (`authorizedUnitId`), knowledge search enforces `aiEligible === true && status === "published"`, and gated tools stop the turn to create an approval card.
+1. **Gating is enforced in code, not in the prompt.** Tenant messages are untrusted data. Allow-listed queries leave Wi-Fi passwords, door codes, key box codes, and vendor phone numbers/emails out of LLM context (`src/lib/arbio/queries.ts`), and every free-text field goes through one redactor, because colleagues write codes into notes (`src/lib/arbio/redact.ts`). Tools are scoped to the guest's authorized unit (`authorizedUnitId`), knowledge search enforces `aiEligible === true && status === "published"`, and gated tools stop the turn to create an approval card.
 2. **The transcript is complete.** Every message, photo, voice transcription, tool call, approval decision, external event, and handover is persisted and visible on the dashboard.
 3. **A case is done only when fixed and confirmed.** `close_case` refuses to close while any approval is pending or any approved action is still in progress.
 
@@ -51,9 +51,9 @@ Two halves, one system:
 
 ### Agent tools (20 total)
 
-* **Read-only (`auto`):** `find_booking`, `load_playbook` (12 prose playbooks from `HOW_WE_WORK.md`), `get_apartment` (unit → building → property → city inheritance), `get_building`, `search_knowledge` (`aiEligible`-filtered + scope-aware), `search_ops_emails` (building notices, vendor quotes, owner mail with secret redaction), `search_web` (Tavily live search for error codes, ISP outages, nearby places), `check_availability` (extension check + replacement units ordered per `HOW_WE_WORK.md §10`), `get_scheduled_work`, `get_lock_status`, `find_team_or_vendor` (contact values redacted from LLM, surfaced on operator cards).
+* **Read-only (`auto`):** `find_booking`, `load_playbook` (12 prose playbooks from `HOW_WE_WORK.md`), `get_apartment` (unit → building → property → city inheritance), `get_building`, `search_knowledge` (`aiEligible`-filtered + scope-aware), `search_ops_emails` (notices about the guest's own house only; quotes, owner mail and complaints stay with operators), `search_web` (Tavily live search for error codes, ISP outages, nearby places), `check_availability` (extension check + replacement units ordered per `HOW_WE_WORK.md §10`), `get_scheduled_work`, `get_lock_status`, `find_team_or_vendor` (contact values redacted from LLM, surfaced on operator cards).
 * **Internal / reversible (`auto`):** `raise_job` (simulated job log), `escalate_to_human` (immediately flips server-side `mode = "manual"` so the agent cannot reply over an operator), `close_case` (blocked if work is still open; proposes close in manual mode).
-* **Consequential (`approval` — gated in code):** `dispatch_vendor` (phone → operator `Needs you` task with `tel:` link; email → agent task with `Take over` escape hatch), `offer_compensation` (configurable `COMPENSATION_AUTO_LIMIT_EUR`, defaults to `0`), `request_access_code` (approving fetches and sends the real door code, key box code, or Wi-Fi password), `offer_move`, `change_booking` (auto-confirms `early_checkin` only when departure cleaning is finished and no repair is planned), `contact_owner`.
+* **Consequential (`approval` — gated in code):** `dispatch_vendor` (phone → operator `Needs you` task with `tel:` link; email → agent task with `Take over` escape hatch), `offer_compensation` (configurable `COMPENSATION_AUTO_LIMIT_EUR`, defaults to `0`), `request_access_code` (approving sends the door code, key box code, or Wi-Fi password confirmed for that stay, and opens an operator task when there is none), `offer_move`, `change_booking` (auto-confirms `early_checkin` only on the arrival day, when the departure cleaning is finished and no repair is planned), `contact_owner`.
 
 ### Tech stack & sponsor integrations
 
@@ -105,7 +105,7 @@ Copy `.env.example` to `.env.local`. The app degrades gracefully when optional k
 | `npm run build` | Production build |
 | `npm start` | Serve the production build |
 | `npm run lint` | Lint with ESLint |
-| `npm test` | Run security & gating invariant tests (`tests/security-invariants.test.ts`) |
+| `npm test` | Run the security, gating and dataset-rule tests (`tests/`); CI runs them too |
 | `npm run whatsapp:setup` | Connect a Meta Cloud API WhatsApp number |
 | `npm run vonage:setup` | Connect a Vonage Messages API WhatsApp number |
 | `npm run db:*` | Supabase database commands (`supabase/README.md`) |

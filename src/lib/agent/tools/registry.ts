@@ -12,6 +12,7 @@
 import { snapshotNow } from "@/lib/arbio/data";
 import {
   checkAvailability,
+  earlyCheckInReady,
   findPeople,
   findReservationsByPhone,
   getJobsForUnit,
@@ -185,7 +186,7 @@ const findBooking: ToolDefinition = {
 const getApartment: ToolDefinition = {
   name: "get_apartment",
   description:
-    "Details of the apartment: type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
+    "Details of the apartment: street, postal code and city, type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -219,7 +220,9 @@ const getApartment: ToolDefinition = {
     const resolved = authorizedUnitId(args, context);
     if (!resolved.ok) return result({ error: resolved.error });
     return result(
-      getUnit(resolved.unitId) ?? { error: `No apartment ${resolved.unitId}` },
+      getUnit(resolved.unitId, { reservationId: context.reservationId }) ?? {
+        error: `No apartment ${resolved.unitId}`,
+      },
     );
   },
 };
@@ -332,7 +335,10 @@ const searchKnowledgeBase: ToolDefinition = {
   execute(args, context) {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
-    const hits = searchKnowledge(query, { unitId: context.unitId });
+    const hits = searchKnowledge(query, {
+      unitId: context.unitId,
+      reservationId: context.reservationId,
+    });
     return result(
       hits.length > 0
         ? { hits }
@@ -355,7 +361,7 @@ const searchWebTool: ToolDefinition = {
       query: {
         type: "string",
         description:
-          "Specific search query, including appliance model/error code or the apartment's street, postal code and city.",
+          "Specific search query, including appliance model/error code or the address from get_apartment. Never put a guest's name, phone number, booking or any code in it.",
       },
       topic: {
         type: "string",
@@ -536,7 +542,7 @@ const findTeam: ToolDefinition = {
 const checkAvailabilityTool: ToolDefinition = {
   name: "check_availability",
   description:
-    "Check whether the guest's current apartment is free for a date range (for stay extensions) and list available replacement apartments in the same building, property, or city (for apartment moves, ordered per HOW_WE_WORK.md §10). Call this before proposing change_booking (extend_stay) or offer_move so the operator gets concrete, verified options. Finding a free flat is research only — never promise a specific apartment to the guest before a human approves.",
+    "Check whether the guest's current apartment is free for a date range (for stay extensions) and list available replacement apartments in the same building, property, or city (for apartment moves, ordered per HOW_WE_WORK.md §10). Call this before proposing change_booking (extend_stay) or offer_move so the operator gets concrete, verified options. A flat marked needsCheck has a repair or defect on file: say so in the proposal and prefer another. Finding a free flat is research only — never promise a specific apartment to the guest before a human approves.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -602,6 +608,11 @@ const checkAvailabilityTool: ToolDefinition = {
     if (!fromDate || !toDate) {
       return result({ error: "fromDate and toDate are required (YYYY-MM-DD)." });
     }
+    if (!context.unitId) {
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    }
     const guests = asNumber(args.guests);
     const pets = asNumber(args.pets);
     const includeAlternatives =
@@ -626,7 +637,7 @@ const checkAvailabilityTool: ToolDefinition = {
 const searchOpsEmailsTool: ToolDefinition = {
   name: "search_ops_emails",
   description:
-    "Search Arbio's shared ops mailbox for building management notices, vendor quotes, or owner emails (e.g. planned heating maintenance, door code changes, noise complaints, or boiler replacement quotes). Important operational facts often arrive by email before they reach the PMS. Email addresses and access codes are redacted automatically.",
+    "Notices from the building management about the guest's own house, e.g. heating maintenance, a water shut-off or a door code that is about to change. They often arrive by email before they reach any other system, so check here when something affects more than one flat. Access codes are removed: you can say that a code changes, and ask for it with request_access_code.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -634,7 +645,7 @@ const searchOpsEmailsTool: ToolDefinition = {
       query: {
         type: "string",
         description:
-          "Optional keywords, e.g. 'Heizung', 'Türcode', 'Lärmbeschwerde', or street/building name. Omit to check notices matching the guest's apartment and building.",
+          "Optional keywords, e.g. 'Heizung' or 'Türcode'. Omit for every notice about the guest's house.",
       },
     },
   },
@@ -643,18 +654,25 @@ const searchOpsEmailsTool: ToolDefinition = {
     const out = outputRecord(outcome);
     const hits = Array.isArray(out?.emails) ? out.emails : undefined;
     let description = query ? `"${query}"` : undefined;
-    if (hits) {
+    if (typeof out?.error === "string") {
+      description = out.error;
+    } else if (hits) {
       const count =
-        hits.length > 0 ? plural(hits.length, "email") : "no matching emails";
+        hits.length > 0 ? plural(hits.length, "notice") : "no notices";
       description = query ? `"${query}" · ${count}` : count;
     }
     return {
-      runningTitle: "Checking ops mailbox",
-      doneTitle: "Checked ops mailbox",
+      runningTitle: "Checking building notices",
+      doneTitle: "Checked building notices",
       description,
     };
   },
   execute(args, context) {
+    if (!context.unitId) {
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    }
     const query = asString(args.query);
     const matches = searchOpsEmails(query || undefined, {
       unitId: context.unitId,
@@ -665,7 +683,7 @@ const searchOpsEmailsTool: ToolDefinition = {
         ? { emails: matches }
         : {
             emails: [],
-            note: "No matching emails in the ops mailbox.",
+            note: "No notice about this house.",
           },
     );
   },
@@ -1192,33 +1210,16 @@ const changeBooking: ToolDefinition = {
     // departure cleaning and no repair is planned, the guest is told the flat
     // is ready — automatically, today, with no human in it. Gating that would
     // be us being more cautious than Arbio asked for.
-    if (rawChange === "early_checkin" && context.unitId) {
-      const today = snapshotNow().toISOString().slice(0, 10);
-      const todaysJobs = getJobsForUnit(context.unitId, 30).filter(
-        (job) => job.scheduledDate === today,
-      );
-      const cleaning = todaysJobs.find(
-        (job) =>
-          job.department === "housekeeping" || job.department === "cleaning",
-      );
-      const repairPlanned = todaysJobs.some(
-        (job) =>
-          job.department === "maintenance" &&
-          job.status?.toLowerCase() !== "finished",
-      );
-      const cleaningDone =
-        cleaning !== undefined &&
-        (cleaning.status?.toLowerCase() === "finished" ||
-          Boolean(cleaning.finishedAt));
-
-      if (cleaningDone && !repairPlanned) {
+    if (rawChange === "early_checkin") {
+      const early = earlyCheckInReady(context.reservationId);
+      if (early.ready) {
         const beforeNoon = snapshotNow().getHours() < 12;
         return result({
           earlyCheckInAvailable: true,
           tellGuest: beforeNoon
             ? "The apartment is ready from 12:00."
             : "The apartment is ready now.",
-          basis: `Departure cleaning finished${cleaning?.finishedAt ? ` at ${cleaning.finishedAt}` : ""}, no repair planned today.`,
+          basis: `Departure cleaning finished${early.finishedAt ? ` at ${early.finishedAt}` : ""}, no repair planned today.`,
         });
       }
     }

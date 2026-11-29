@@ -16,6 +16,9 @@ const REQUEST_TIMEOUT_MS = 12_000;
 /** Cap each snippet so one verbose page does not crowd out the conversation. */
 const MAX_SNIPPET_CHARS = 500;
 
+/** The generated summary gets a little more room than one page's snippet. */
+const MAX_ANSWER_CHARS = 1_000;
+
 export type SearchTopic = "general" | "news";
 
 export interface WebSearchHit {
@@ -126,7 +129,7 @@ export async function searchWeb(
 
     const answer =
       typeof parsed.answer === "string" && parsed.answer.trim().length > 0
-        ? parsed.answer.trim()
+        ? truncate(parsed.answer, MAX_ANSWER_CHARS)
         : undefined;
 
     return { ok: true, answer, results };

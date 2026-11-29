@@ -5,7 +5,8 @@
 ## Steps
 
 1. Check the parking calendar. If it is full, say so and use `search_web` with
-   the apartment's address to recommend the nearest other public garage.
+   the address from `get_apartment` to recommend the nearest other public
+   garage.
 2. If a space is free, hold it against the reservation number and send a
    payment link.
 3. When the payment arrives the hold becomes a booking and the guest gets the

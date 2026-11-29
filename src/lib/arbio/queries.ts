@@ -19,7 +19,7 @@ import {
   type AccessCode,
   type CheckInStep,
   type Job,
-  type OpsEmail,
+  type ParkingInfo,
   type Person,
   type Property,
   type Reservation,
@@ -35,6 +35,7 @@ import {
   snapshotNow,
   units,
 } from "./data";
+import { redactDeep, redactText } from "./redact";
 
 /* -------------------------------------------------------------------------- */
 /* Reservations                                                               */
@@ -151,6 +152,8 @@ export interface EquipmentView {
 export interface UnitView {
   unitId: string;
   name?: string;
+  /** Street, postal code and city: enough to look something up nearby. */
+  address?: string;
   description?: string;
   unitType?: string;
   floor?: number;
@@ -162,8 +165,8 @@ export interface UnitView {
   technical?: Record<string, string | null>;
   /** Inherited from unit -> building -> property -> city (closest wins). */
   houseRules?: unknown;
-  /** Inherited parking instructions, if any. */
-  parking?: unknown;
+  /** Inherited. How to get in only appears once the space is booked. */
+  parking?: ParkingInfo;
   /** Appliances and equipment with their current operational status. */
   equipmentAndAmenities: EquipmentView[];
   /** The network name only. The password is a secret, not a fact. */
@@ -175,6 +178,8 @@ export interface UnitView {
     accessPoint?: string;
     method?: string;
     instructions?: string | null;
+    /** Other ways through the same door, e.g. a handover out of hours. */
+    otherMethods?: { method?: string; instructions?: string | null }[];
     note?: string | null;
   }[];
 }
@@ -200,6 +205,17 @@ function ancestorsForUnit(unit: Unit): Property[] {
   return chain;
 }
 
+/**
+ * The address without its house number. It is what goes into a web search, and
+ * a search for a café does not need to say which door the guest is behind.
+ */
+function addressOf(ancestors: Property[]): string | undefined {
+  return (
+    ancestors.find((a) => a.profile?.address?.publicAddress)?.profile?.address
+      ?.publicAddress ?? undefined
+  );
+}
+
 /** All check-in steps from city -> property -> building -> unit, ordered. */
 function inheritedCheckInSteps(unit: Unit): CheckInStep[] {
   const layers = [
@@ -221,7 +237,44 @@ function inheritedCheckInSteps(unit: Unit): CheckInStep[] {
     .map((entry) => entry.step);
 }
 
-export function getUnit(unitId: string): UnitView | undefined {
+/**
+ * Whether this stay has paid for a parking space.
+ *
+ * HOW_WE_WORK.md §4: a guest who sees the access instructions before paying
+ * can park without paying. An extra marked unpaid is not a booked space.
+ */
+function parkingBooked(reservationId: string | undefined): boolean {
+  if (!reservationId) return false;
+  const extras =
+    reservations().find((r) => r.resourceId === reservationId)?.pricing
+      ?.extras ?? [];
+  return extras.some(
+    (extra) =>
+      /garage|parking/i.test(extra.name ?? "") && extra.status !== "unpaid",
+  );
+}
+
+/** Street parking advice is free to give; a space of ours is not. */
+function parkingView(
+  parking: ParkingInfo | null | undefined,
+  reservationId: string | undefined,
+): ParkingInfo | undefined {
+  if (!parking) return undefined;
+  const open =
+    !parking.numberOfSpaces ||
+    parking.parkingIncluded === true ||
+    parkingBooked(reservationId);
+  return {
+    instructions: open ? (parking.instructions ?? null) : null,
+    numberOfSpaces: parking.numberOfSpaces ?? null,
+    parkingIncluded: parking.parkingIncluded ?? null,
+  };
+}
+
+export function getUnit(
+  unitId: string,
+  options: { reservationId?: string } = {},
+): UnitView | undefined {
   const unit = units().find((u) => u.resourceId === unitId);
   if (!unit) return undefined;
 
@@ -234,9 +287,10 @@ export function getUnit(unitId: string): UnitView | undefined {
     ancestors.find((ancestor) => ancestor.accessInfo?.parking != null)
       ?.accessInfo?.parking;
 
-  return {
+  return redactDeep<UnitView>({
     unitId: unit.resourceId,
     name: unit.profile?.name,
+    address: addressOf(ancestors),
     description: unit.profile?.description,
     unitType: unit.profile?.unitType,
     floor: unit.profile?.floor,
@@ -247,7 +301,7 @@ export function getUnit(unitId: string): UnitView | undefined {
     facilities: unit.profile?.facilities,
     technical: unit.profile?.technical,
     houseRules,
-    parking,
+    parking: parkingView(parking, options.reservationId),
     equipmentAndAmenities: (unit.equipmentAndAmenities ?? [])
       .filter((item) => !item.suppressed)
       .map((item) => ({
@@ -267,13 +321,18 @@ export function getUnit(unitId: string): UnitView | undefined {
       accessPoint: step.accessPoint,
       method: step.accessMethods?.[0]?.type,
       instructions: step.accessMethods?.[0]?.instructions ?? null,
+      otherMethods: (step.accessMethods ?? []).slice(1).map((other) => ({
+        method: other.type,
+        instructions: other.instructions ?? null,
+      })),
       note: step.additionalInfo ?? null,
     })),
-  };
+  });
 }
 
 export interface PropertyView {
   propertyId: string;
+  address?: string;
   city?: string;
   country?: string;
   nearby?: unknown;
@@ -291,14 +350,15 @@ export function getPropertyForUnit(unitId: string): PropertyView | undefined {
   );
   if (!node) return undefined;
 
-  return {
+  return redactDeep<PropertyView>({
     propertyId: node.resourceId,
+    address: addressOf([node]),
     city: node.city,
     country: node.country,
     nearby: node.nearby,
     houseRules: node.houseRules,
     operationalInfo: node.operationalInfo,
-  };
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -313,6 +373,21 @@ export interface KnowledgeHit {
 }
 
 /**
+ * A garage article without the lines that get a car through the gate.
+ *
+ * What is left — that the space has to be booked, what it costs, how high the
+ * gate is — is what a guest who has not booked one may be told.
+ */
+function withoutGarageAccess(body: string | undefined): string | undefined {
+  return body
+    ?.split("\n")
+    .filter(
+      (line) => !/\b(entry|remote|space \d+|einfahrt|fernbedienung)\b/i.test(line),
+    )
+    .join("\n");
+}
+
+/**
  * Knowledge base search.
  *
  * Only `aiEligible` and published entries are ever returned — the dataset
@@ -320,11 +395,15 @@ export interface KnowledgeHit {
  * that flag is the whole point of it existing.
  *
  * When `unitId` is known, entries linked to a different unit/building/property/
- * city are excluded so the agent never quotes another building's manual.
+ * city are excluded so the agent never quotes another building's manual. When
+ * it is not, only city-wide and general entries are returned: somebody we
+ * cannot place is not entitled to any one building's.
  */
 export function searchKnowledge(
   query: string,
-  limitOrOptions: number | { unitId?: string; limit?: number } = 3,
+  limitOrOptions:
+    | number
+    | { unitId?: string; reservationId?: string; limit?: number } = 3,
 ): KnowledgeHit[] {
   const limit =
     typeof limitOrOptions === "number"
@@ -332,6 +411,9 @@ export function searchKnowledge(
       : (limitOrOptions.limit ?? 3);
   const unitId =
     typeof limitOrOptions === "number" ? undefined : limitOrOptions.unitId;
+  const mayPark =
+    typeof limitOrOptions !== "number" &&
+    parkingBooked(limitOrOptions.reservationId);
 
   const terms = query
     .toLowerCase()
@@ -349,7 +431,12 @@ export function searchKnowledge(
       (entry) => entry.aiEligible === true && entry.status === "published",
     )
     .filter((entry) => {
-      if (!scopeIds || !entry.links || entry.links.length === 0) return true;
+      if (!entry.links || entry.links.length === 0) return true;
+      if (!scopeIds) {
+        return entry.links.every(
+          (link) => link.resourceType === "city" && link.linkMode !== "exclude",
+        );
+      }
       const excluded = entry.links.some(
         (link) =>
           link.linkMode === "exclude" &&
@@ -396,7 +483,15 @@ export function searchKnowledge(
       id: entry.resourceId,
       title: entry.latestRevision?.title,
       tags: entry.latestRevision?.tags,
-      body: entry.latestRevision?.bodyMarkdown,
+      body:
+        entry.latestRevision?.tags?.includes("parking") && !mayPark
+          ? withoutGarageAccess(entry.latestRevision?.bodyMarkdown)
+          : entry.latestRevision?.bodyMarkdown,
+    }))
+    .map((hit) => ({
+      ...hit,
+      title: hit.title && redactText(hit.title),
+      body: hit.body && redactText(hit.body),
     }));
 }
 
@@ -419,14 +514,14 @@ export interface JobView {
 function toJobView(job: Job): JobView {
   return {
     jobId: job.jobId,
-    name: job.name,
+    name: job.name && redactText(job.name, { contacts: true }),
     department: job.department,
     status: job.statusName ?? job.status,
     scheduledDate: job.scheduledDate,
     scheduledTime: job.scheduledTime,
     finishedAt: job.finishedAt,
     assignees: job.assignees,
-    notes: job.notes,
+    notes: job.notes && redactText(job.notes, { contacts: true }),
   };
 }
 
@@ -439,6 +534,52 @@ export function getJobsForUnit(unitId: string, limit = 10): JobView[] {
     )
     .slice(0, limit)
     .map(toJobView);
+}
+
+/**
+ * Whether HOW_WE_WORK.md §2 lets this guest in early without asking anyone.
+ *
+ * All of it has to hold: they arrive today, the guest before them leaves
+ * today, that departure cleaning is closed, nothing else is still being
+ * cleaned, and no repair is planned today. A finished cleaning on its own says
+ * nothing about a guest who arrives next week.
+ */
+export function earlyCheckInReady(
+  reservationId: string | undefined,
+): { ready: true; finishedAt?: string | null } | { ready: false } {
+  const reservation = reservations().find((r) => r.resourceId === reservationId);
+  const today = snapshotNow().toISOString().slice(0, 10);
+  if (
+    !reservation ||
+    reservation.arrivalDate !== today ||
+    reservation.lifecycleState === "cancelled"
+  ) {
+    return { ready: false };
+  }
+
+  const finished = (job: Job) =>
+    job.status?.toLowerCase() === "finished" || Boolean(job.finishedAt);
+  const todays = jobs().filter(
+    (job) =>
+      job.unitResourceId === reservation.unitResourceId &&
+      job.scheduledDate === today,
+  );
+  const cleanings = todays.filter((job) => job.department === "housekeeping");
+  const departure = cleanings.find((job) =>
+    reservations().some(
+      (r) =>
+        r.resourceId === job.reservationResourceId &&
+        r.resourceId !== reservation.resourceId &&
+        r.departureDate === today,
+    ),
+  );
+  const repairPlanned = todays.some(
+    (job) => job.department === "maintenance" && !finished(job),
+  );
+
+  return departure && cleanings.every(finished) && !repairPlanned
+    ? { ready: true, finishedAt: departure.finishedAt }
+    : { ready: false };
 }
 
 export interface LockView {
@@ -507,6 +648,31 @@ export function getWifiCredentialsForUnit(
   const wifi = unit?.profile?.wifiDetails;
   if (!wifi?.ssid || !wifi?.password) return undefined;
   return { ssid: wifi.ssid, password: wifi.password };
+}
+
+/**
+ * Secret: the keypad code shared by everyone in the building, where there is
+ * one. Only called after a human approves `request_access_code`.
+ */
+export function getBuildingDoorCode(
+  unitId: string,
+):
+  | { code: string; instructions?: string | null; note?: string | null }
+  | undefined {
+  const unit = units().find((u) => u.resourceId === unitId);
+  if (!unit) return undefined;
+  const step = inheritedCheckInSteps(unit).find(
+    (candidate) =>
+      candidate.accessPoint === "building_door" &&
+      candidate.lock?.type === "keypad" &&
+      candidate.lock.defaultCode,
+  );
+  if (!step?.lock?.defaultCode) return undefined;
+  return {
+    code: step.lock.defaultCode,
+    instructions: step.accessMethods?.[0]?.instructions ?? null,
+    note: step.lock.additionalInfo ?? null,
+  };
 }
 
 /**
@@ -614,7 +780,44 @@ const INACTIVE_RESERVATION_STATES = new Set([
   "no_show",
 ]);
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** A date that exists, not just one that is spelled like a date. */
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+const DEFECT =
+  /mou?ld|schimmel|\bleak|bed ?bugs?|wanzen|defe[ck]t|out of order|technician needed/i;
+
+/**
+ * Whether something on file speaks against putting a guest in this flat.
+ *
+ * Only a yes or no. What it is belongs to another guest's flat, so it goes to
+ * the person deciding and not into this conversation.
+ */
+function hasKnownDefect(unit: Unit): boolean {
+  const notes = (unit.operationalInfo as { notes?: string } | null)?.notes;
+  return (
+    DEFECT.test(notes ?? "") ||
+    (unit.equipmentAndAmenities ?? []).some(
+      (item) =>
+        !item.suppressed &&
+        ["out_of_order", "maintenance", "to_be_replaced"].includes(
+          item.status ?? "",
+        ),
+    ) ||
+    jobs().some(
+      (job) =>
+        job.unitResourceId === unit.resourceId &&
+        job.department === "maintenance" &&
+        job.status?.toLowerCase() !== "finished",
+    )
+  );
+}
 
 export interface AvailabilityCandidate {
   unitId: string;
@@ -627,6 +830,8 @@ export interface AvailabilityCandidate {
   locationInBuilding?: string;
   city?: string;
   relation: "same_building" | "same_property" | "same_city" | "other_city";
+  /** A repair or defect is on file: not to be offered before it is checked. */
+  needsCheck?: true;
 }
 
 export interface AvailabilityResult {
@@ -697,11 +902,14 @@ export function checkAvailability(options: {
   includeAlternatives?: boolean;
 }): { ok: true; data: AvailabilityResult } | { ok: false; error: string } {
   const { fromDate, toDate, currentUnitId, currentReservationId } = options;
-  if (!ISO_DATE.test(fromDate) || !ISO_DATE.test(toDate)) {
+  if (!isCalendarDate(fromDate) || !isCalendarDate(toDate)) {
     return {
       ok: false,
-      error: "fromDate and toDate must use YYYY-MM-DD format.",
+      error: "fromDate and toDate must be real dates in YYYY-MM-DD format.",
     };
+  }
+  if (toDate <= snapshotNow().toISOString().slice(0, 10)) {
+    return { ok: false, error: "Those dates are in the past." };
   }
   if (fromDate >= toDate) {
     return { ok: false, error: "toDate must be after fromDate." };
@@ -807,9 +1015,12 @@ export function checkAvailability(options: {
           locationInBuilding: unit.profile?.locationInBuilding,
           city: cand.cityName,
           relation,
+          ...(hasKnownDefect(unit) ? { needsCheck: true as const } : {}),
         };
       })
       .sort((a, b) => {
+        const byCheck = Number(a.needsCheck ?? 0) - Number(b.needsCheck ?? 0);
+        if (byCheck !== 0) return byCheck;
         const byRelation = relationRank[a.relation] - relationRank[b.relation];
         if (byRelation !== 0) return byRelation;
         const aSameType =
@@ -838,123 +1049,73 @@ export function checkAvailability(options: {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Ops mailbox (building management, vendors, owners)                         */
+/* Ops mailbox: house notices only                                            */
 /* -------------------------------------------------------------------------- */
 
 export interface OpsEmailView {
-  id: string;
   receivedAt?: string;
-  fromName?: string;
   subject?: string;
-  /** Redacted body: email addresses and door/access codes are stripped. */
+  /** Codes, passwords, email addresses and phone numbers removed. */
   body?: string;
-  attachments?: string[];
-  read?: boolean;
 }
+
+/** What a house notice is about. */
+const NOTICE =
+  /wartung|heizung|wasser|strom|\bgas\b|aufzug|\blift\b|t(?:ü|ue)r|\bcode\b|bauarbeiten|rauchmelder|abschalt|sperrung|ausfall|maintenance|heating|water|power|elevator|\bdoor|outage/i;
+
+/** Arbio's own business, whatever else the mail mentions. */
+const INTERNAL =
+  /angebot|rechnung|invoice|quote|\boffer|provision|commission|beschwerde|complaint|polizei|police|stellungnahme|abmahnung|k(?:ü|ue)ndigung|vertrag|contract|erstattung|refund|bewertung|review|€|\beur\b/i;
+
+/** About one flat rather than the house. */
+const ONE_FLAT =
+  /\b(?:top|wohnung|whg|apartment|apt|flat)\.?\s*(?:nr\.?\s*)?\d|\b\d\.\s?(?:og|stock)\b/i;
+
+const plainStreet = (text: string) =>
+  text.toLowerCase().replace(/stra(?:ß|ss)e|str\./g, "str");
 
 /**
- * Removes secrets that occasionally arrive in ops mail (such as building door
- * codes or raw staff/vendor email addresses) before the text enters LLM
- * context. The agent still sees *that* a code changed, never the code itself.
- */
-function redactEmailText(text: string | undefined): string | undefined {
-  if (!text) return undefined;
-  return text
-    .replace(
-      /(\b(?:code|türcode|pin|passwort|password)\b\s*[:=]?\s*)([0-9A-Za-z*#-]{4,})/gi,
-      "$1[REDACTED — requires request_access_code approval]",
-    )
-    .replace(/\b\d{4,8}[#*]\b/g, "[REDACTED — requires request_access_code approval]")
-    .replace(
-      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
-      "[redacted-email]",
-    );
-}
-
-function toOpsEmailView(email: OpsEmail): OpsEmailView {
-  return {
-    id: email.id,
-    receivedAt: email.receivedAt,
-    fromName: email.from?.name,
-    subject: redactEmailText(email.subject),
-    body: redactEmailText(email.body),
-    attachments: email.attachments,
-    read: email.read,
-  };
-}
-
-function unitSearchKeywords(unitId: string): string[] {
-  const unit = units().find((u) => u.resourceId === unitId);
-  if (!unit) return [];
-  const ancestors = ancestorsForUnit(unit);
-  const raw = [
-    unit.profile?.name,
-    ...ancestors.map((a) => a.profile?.name),
-    ...ancestors.map((a) => a.profile?.address?.street),
-    ...ancestors.map((a) => a.city),
-  ]
-    .filter((v): v is string => Boolean(v))
-    .join(" ")
-    .toLowerCase();
-
-  return [
-    ...new Set(
-      raw
-        .split(/[^\p{L}\p{N}]+/u)
-        .filter((token) => token.length > 3 && token !== "berlin" && token !== "wien"),
-    ),
-  ];
-}
-
-/**
- * Searches the shared ops mailbox (`emails.json`) for building notices,
- * vendor quotes, or owner messages relevant to a query and/or the guest's
- * apartment/building.
+ * Notices in the ops mailbox about the house a guest is staying in.
+ *
+ * The mailbox is Arbio's: owners, quotes, invoices, complaints about other
+ * guests. The tool that reads it runs without asking anyone, for whoever is
+ * writing, so this is an allow-list. A mail comes through when it names the
+ * guest's own street, reads like a house notice, and is neither Arbio's
+ * business nor about one flat. Anything unclear stays with the operators.
  */
 export function searchOpsEmails(
   query?: string,
   options: { unitId?: string; limit?: number } = {},
 ): OpsEmailView[] {
-  const limit = options.limit ?? 5;
-  const queryTerms = (query ?? "")
+  const unit = units().find((u) => u.resourceId === options.unitId);
+  if (!unit) return [];
+  const street = ancestorsForUnit(unit)
+    .map((ancestor) => ancestor.profile?.address?.street)
+    .find(Boolean);
+  if (!street) return [];
+
+  const terms = (query ?? "")
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((term) => term.length > 2);
-  const unitTerms = options.unitId ? unitSearchKeywords(options.unitId) : [];
 
-  const all = emails();
-  if (queryTerms.length === 0 && unitTerms.length === 0) {
-    return all
-      .slice()
-      .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))
-      .slice(0, limit)
-      .map(toOpsEmailView);
-  }
-
-  return all
-    .map((email) => {
-      const haystack = [email.from?.name, email.subject, email.body]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      const queryHits = queryTerms.reduce(
-        (sum, term) => sum + (haystack.includes(term) ? 2 : 0),
-        0,
+  return emails()
+    .filter((email) => {
+      const text = `${email.subject ?? ""}\n${email.body ?? ""}`;
+      const lower = text.toLowerCase();
+      return (
+        plainStreet(text).includes(plainStreet(street)) &&
+        NOTICE.test(text) &&
+        !INTERNAL.test(text) &&
+        !ONE_FLAT.test(text) &&
+        (terms.length === 0 || terms.some((term) => lower.includes(term)))
       );
-      const unitHits = unitTerms.reduce(
-        (sum, term) => sum + (haystack.includes(term) ? 1 : 0),
-        0,
-      );
-      // If a query was given, require at least one query hit or strong unit match.
-      const score = queryTerms.length > 0 ? (queryHits > 0 ? queryHits + unitHits : 0) : unitHits;
-      return { email, score };
     })
-    .filter(({ score }) => score > 0)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        (b.email.receivedAt ?? "").localeCompare(a.email.receivedAt ?? ""),
-    )
-    .slice(0, limit)
-    .map(({ email }) => toOpsEmailView(email));
+    .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))
+    .slice(0, options.limit ?? 5)
+    .map((email) => ({
+      receivedAt: email.receivedAt,
+      subject: email.subject && redactText(email.subject, { contacts: true }),
+      body: email.body && redactText(email.body, { contacts: true }),
+    }));
 }
