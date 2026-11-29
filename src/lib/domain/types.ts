@@ -237,8 +237,6 @@ export interface Conversation {
   waId: string;
   title: string;
   status: ConversationStatus;
-  /** Drives the blue dot in the navigation. */
-  unread: boolean;
   mode: ConversationMode;
   details: ConversationDetails;
   messages: Message[];

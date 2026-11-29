@@ -24,7 +24,12 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ActorDot } from "@/components/dashboard/actor-tag";
 
-import { agentWorkRunning, humanWorkPending } from "@/lib/domain/actors";
+import {
+  agentReplyOwedSince,
+  attentionStatus,
+  conversationMark,
+} from "@/lib/domain/actors";
+import { usePendingAgentReply } from "@/hooks/use-pending-agent-reply";
 import {
   CONVERSATION_SECTIONS,
   type Conversation,
@@ -194,8 +199,10 @@ export function ConversationNav({
         className="flex flex-col gap-6 pt-[39px] pr-3 pb-5 pl-[21px]"
       >
         {CONVERSATION_SECTIONS.map((section) => {
+          // Bucketed by the same rule that colours the dot, so a row under
+          // Need Attention is always orange and an orange row is always here.
           const items = conversations.filter(
-            (c) => c.status === section.status,
+            (c) => attentionStatus(c) === section.status,
           );
           if (items.length === 0) return null;
 
@@ -228,20 +235,6 @@ export function ConversationNav({
               <ul className="mt-[11px] flex flex-col">
                 {items.map((conversation) => {
                   const isSelected = conversation.id === selectedId;
-                  // One dot, three readings, and the colour is the whole
-                  // point: orange means this row is waiting on a person,
-                  // blue means the agent has it. An unread conversation
-                  // nobody owes anything is blue and still — on auto the
-                  // agent is the one who will answer it.
-                  const needsPerson = humanWorkPending(conversation);
-                  const agentRunning = agentWorkRunning(conversation);
-                  const marked =
-                    needsPerson || agentRunning || conversation.unread;
-                  const markLabel = needsPerson
-                    ? "Waiting on you"
-                    : agentRunning
-                      ? "The agent is working on this"
-                      : "Unread messages";
                   return (
                     <li
                       key={conversation.id}
@@ -258,24 +251,7 @@ export function ConversationNav({
                         )}
                       >
                         <span className="truncate">{conversation.title}</span>
-                        {marked && (
-                          <span
-                            // The dot and the menu button want the same
-                            // corner, so the dot gives way on hover rather
-                            // than the two of them sharing the space.
-                            className="flex shrink-0 items-center transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
-                          >
-                            <ActorDot
-                              actor={needsPerson ? "human" : "agent"}
-                              state={
-                                needsPerson || agentRunning
-                                  ? "running"
-                                  : "waiting"
-                              }
-                            />
-                            <span className="sr-only">{markLabel}</span>
-                          </span>
-                        )}
+                        <RowMark conversation={conversation} />
                       </button>
                       <RowMenu
                         conversation={conversation}
@@ -293,5 +269,29 @@ export function ConversationNav({
         })}
       </nav>
     </ScrollArea>
+  );
+}
+
+/**
+ * The dot at the end of a row: whose move the conversation is on.
+ *
+ * Its own component because whether the agent is replying right now depends
+ * on the clock, through the same hook that draws the typing dots in the
+ * thread, and a hook needs a component per row. The rule itself is
+ * `conversationMark`.
+ */
+function RowMark({ conversation }: { conversation: Conversation }) {
+  const replying = usePendingAgentReply(agentReplyOwedSince(conversation));
+  const mark = conversationMark(conversation, replying);
+  if (!mark) return null;
+  return (
+    <span
+      // The dot and the menu button want the same corner, so the dot gives
+      // way on hover rather than the two of them sharing the space.
+      className="flex shrink-0 items-center transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
+    >
+      <ActorDot actor={mark.actor} state={mark.state} />
+      <span className="sr-only">{mark.label}</span>
+    </span>
   );
 }
