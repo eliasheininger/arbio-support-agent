@@ -21,7 +21,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ActorDot } from "@/components/dashboard/actor-tag";
 
+import { agentWorkRunning, humanWorkPending } from "@/lib/domain/actors";
 import {
   CONVERSATION_SECTIONS,
   type Conversation,
@@ -101,7 +103,11 @@ function RowMenu({
         <DropdownMenuItem
           onClick={() => onModeChange(conversation, manual ? "auto" : "manual")}
         >
-          {manual ? <Bot /> : <UserRound />}
+          {manual ? (
+            <Bot className="text-agent" />
+          ) : (
+            <UserRound className="text-human" />
+          )}
           {manual ? "Hand back to agent" : "Take over"}
         </DropdownMenuItem>
 
@@ -194,11 +200,11 @@ export function ConversationNav({
                       aria-hidden
                       className={cn(
                         "size-3.5 shrink-0",
-                        // Only this bucket is coloured: an orange mark means
-                        // somebody has to do something. Ongoing and Closed
-                        // stay grey so the one that matters stands out.
-                        section.status === "needs_attention" &&
-                          "text-attention",
+                        // Orange because somebody has to do something —
+                        // the same orange as every other "your move" mark on
+                        // the screen. Closed stays grey so the two buckets
+                        // that matter are the ones with colour.
+                        section.status === "needs_attention" && "text-human",
                         section.status === "ongoing" && "text-ongoing",
                       )}
                     />
@@ -214,11 +220,20 @@ export function ConversationNav({
               <ul className="mt-[11px] flex flex-col">
                 {items.map((conversation) => {
                   const isSelected = conversation.id === selectedId;
-                  // A conversation the agent is actively working on says so,
-                  // whether or not anyone has read it yet.
-                  const running = conversation.activeActions.some(
-                    (action) => action.status === "in_progress",
-                  );
+                  // One dot, three readings, and the colour is the whole
+                  // point: orange means this row is waiting on a person,
+                  // blue means the agent has it. An unread conversation
+                  // nobody owes anything is blue and still — on auto the
+                  // agent is the one who will answer it.
+                  const needsPerson = humanWorkPending(conversation);
+                  const agentRunning = agentWorkRunning(conversation);
+                  const marked =
+                    needsPerson || agentRunning || conversation.unread;
+                  const markLabel = needsPerson
+                    ? "Waiting on you"
+                    : agentRunning
+                      ? "The agent is working on this"
+                      : "Unread messages";
                   return (
                     <li
                       key={conversation.id}
@@ -235,20 +250,22 @@ export function ConversationNav({
                         )}
                       >
                         <span className="truncate">{conversation.title}</span>
-                        {(conversation.unread || running) && (
+                        {marked && (
                           <span
                             // The dot and the menu button want the same
                             // corner, so the dot gives way on hover rather
                             // than the two of them sharing the space.
-                            className="relative flex size-2 shrink-0 transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
-                            aria-label={
-                              running ? "Action in progress" : "Unread messages"
-                            }
+                            className="flex shrink-0 items-center transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
                           >
-                            {running && (
-                              <span className="absolute inline-flex size-full animate-ping rounded-full bg-unread opacity-75" />
-                            )}
-                            <span className="relative inline-flex size-2 rounded-full bg-unread" />
+                            <ActorDot
+                              actor={needsPerson ? "human" : "agent"}
+                              state={
+                                needsPerson || agentRunning
+                                  ? "running"
+                                  : "waiting"
+                              }
+                            />
+                            <span className="sr-only">{markLabel}</span>
                           </span>
                         )}
                       </button>

@@ -367,8 +367,15 @@ export function Simulator({
                   <Bubble
                     key={message.id}
                     align={message.direction === "inbound" ? "end" : "start"}
+                    // The guest's own side is neutral; what comes back is
+                    // blue when the agent wrote it and orange when a
+                    // colleague did, the same way the dashboard draws it.
                     variant={
-                      message.direction === "inbound" ? "tinted" : "agent"
+                      message.direction === "inbound"
+                        ? "tinted"
+                        : message.author === "operator"
+                          ? "operator"
+                          : "agent"
                     }
                   >
                     <BubbleContent>

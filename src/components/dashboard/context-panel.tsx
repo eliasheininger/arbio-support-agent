@@ -5,11 +5,14 @@ import {
   CalendarDays,
   Check,
   House,
+  Mail,
+  Phone,
   TriangleAlert,
   UserRound,
 } from "lucide-react";
 import { cn } from "cn";
 
+import { ActorDot, ActorTag, type ActorState } from "@/components/dashboard/actor-tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -53,12 +56,14 @@ export function ContextPanel({
       <div className="flex flex-col gap-4 py-5 pr-6 pl-3">
         {/* Work waiting on a person is not the same as work in flight, and
             drawing them the same way is how a to-do gets mistaken for a
-            progress bar and nobody picks up the phone. */}
+            progress bar and nobody picks up the phone. The orange ring is
+            the loudest thing in this pane for exactly that reason. */}
         {yourTasks.length > 0 && (
-          <Card className={cn(PANEL)}>
+          <Card className={cn(PANEL, "border-human/40")}>
             <CardHeader>
-              <CardTitle className="truncate text-sm leading-6 font-medium text-label">
-                Needs you
+              <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium text-label">
+                <ActorDot actor="human" />
+                <span className="truncate">Needs you</span>
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-2">
@@ -74,6 +79,9 @@ export function ContextPanel({
           </Card>
         )}
 
+        {/* Mixed by nature — the agent's open work and everything either of
+            them has already finished — so the card itself takes no colour
+            and each row says whose it was. */}
         {agentWork.length > 0 && (
           <Card className={cn(PANEL)}>
             <CardHeader>
@@ -117,8 +125,11 @@ export function ContextPanel({
 
         <Card className={cn(PANEL)}>
           <CardHeader>
-            <CardTitle className="truncate text-sm leading-6 font-medium text-label">
-              Agent Activity
+            {/* Every line in here is the agent's, so the blue sits on the
+                heading rather than being repeated down the list. */}
+            <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium text-label">
+              <ActorDot actor="agent" />
+              <span className="truncate">Agent Activity</span>
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -144,7 +155,10 @@ export function ContextPanel({
  * One tool call in the Agent Activity panel.
  *
  * Uses the present-tense title with a spinning ring while running, then flips
- * to the past-tense title with a filled check once finished.
+ * to the past-tense title with a filled check once finished. The ring's
+ * leading edge is the agent blue — this list is the agent talking about
+ * itself, and a neutral spinner here would be the one piece of live work on
+ * the screen that does not say whose it is.
  */
 function StepRow({ step }: { step: AgentStep }) {
   const isRunning = step.status === "running";
@@ -163,7 +177,7 @@ function StepRow({ step }: { step: AgentStep }) {
         className={cn(
           "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full",
           isRunning &&
-            "border-[1.5px] border-muted-foreground/25 border-t-foreground motion-safe:animate-spin",
+            "border-[1.5px] border-muted-foreground/25 border-t-agent motion-safe:animate-spin",
           step.status === "done" && "bg-primary text-primary-foreground",
         )}
       >
@@ -224,9 +238,11 @@ function DetailRow({
 /**
  * One approved action, in whichever state it has reached.
  *
- * Running work pulses so it reads as live at a glance; settled work stops
- * moving and leads with what came back, which is the only part an operator
- * still needs once the agent has done its job.
+ * Opens with whose job it is, because that is the question an operator is
+ * actually asking when they glance at this pane — "is there anything here
+ * for me?" — and it is answered by a colour before any of the words are
+ * read. Running work pulses so it reads as live; settled work stops moving
+ * and leads with what came back.
  */
 function ActionRow({
   action,
@@ -243,31 +259,24 @@ function ActionRow({
   const heading = isRunning
     ? action.label
     : (action.outcomeLabel ?? action.label);
+  const state: ActorState = isRunning
+    ? "running"
+    : failed
+      ? "failed"
+      : "done";
+  const human = action.executor === "human";
+  const ContactIcon = action.channel === "email" ? Mail : Phone;
 
   return (
     // Each action sits on the same light grey as a selected row in the list,
     // so a panel with three of them reads as three things rather than one
     // paragraph.
-    <div className="flex items-start gap-2.5 rounded-md bg-muted p-3">
-      <span
-        aria-hidden
-        className="mt-0.5 flex size-4 shrink-0 items-center justify-center"
-      >
-        {isRunning && (
-          <span className="relative flex size-2">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-unread opacity-75" />
-            <span className="relative inline-flex size-2 rounded-full bg-unread" />
-          </span>
-        )}
-        {action.status === "done" && (
-          <span className="flex size-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
-            <Check className="size-2.5" strokeWidth={3} />
-          </span>
-        )}
-        {failed && <TriangleAlert className="size-4 text-destructive" />}
-      </span>
+    <div className="flex flex-col gap-1.5 rounded-md bg-muted p-3">
+      <ActorTag actor={action.executor} state={state}>
+        {human ? "Human task" : "Agent task"}
+      </ActorTag>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0">
         <p className={cn("text-sm font-medium", failed && "text-destructive")}>
           {heading}
         </p>
@@ -277,11 +286,17 @@ function ActionRow({
           </p>
         )}
         {action.contact && isRunning && (
+          // On a human task this is the thing to go and do, so it is tinted
+          // like the rest of the row rather than being a generic link.
           <a
             href={`${action.channel === "email" ? "mailto" : "tel"}:${action.contact}`}
-            className="text-sm font-medium text-unread underline-offset-2 hover:underline"
+            className={cn(
+              "mt-1 inline-flex w-fit max-w-full items-center gap-1.5 rounded-md bg-background px-2 py-1 text-sm font-medium underline-offset-2 hover:underline",
+              human ? "text-human-foreground" : "text-agent-foreground",
+            )}
           >
-            {action.contact}
+            <ContactIcon className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{action.contact}</span>
           </a>
         )}
         {action.update && (
@@ -300,7 +315,7 @@ function ActionRow({
             cannot be the only ending available: an email nobody answers would
             pulse here forever. Taking it over makes it a person's job, and it
             moves itself up into "Needs you". */}
-        {isRunning && action.executor === "agent" && (
+        {isRunning && !human && (
           <div className="mt-1.5 flex items-center justify-between gap-2">
             <p className="text-xs text-muted-foreground">
               Waiting for a reply to read.
@@ -317,7 +332,7 @@ function ActionRow({
           </div>
         )}
 
-        {isRunning && action.executor === "human" && (
+        {isRunning && human && (
           <form
             className="mt-2 flex items-center gap-1.5"
             onSubmit={(event) => {

@@ -133,37 +133,76 @@
    neutral palette does not already cover. Everything else in this screen maps
    onto existing tokens: --muted (#f5f5f5), --border (#e5e5e5),
    --primary (#171717), --primary-foreground (#fafafa), --radius (10px).
+
+   Two of them are load-bearing rather than decorative, and the rule behind
+   them is the one thing to hold on to when adding anything to this product:
+
+       orange is a person          blue is the agent
+
+   A message a colleague typed, a task that is somebody's to pick up, a case a
+   human has taken over, a question only a human can answer: orange. A reply
+   the agent wrote, work it is carrying out on its own: blue. Everything else
+   — the guest's own messages, finished work, the chrome — stays neutral, and
+   that restraint is the whole reason the two hues read at a glance.
+
+   So: never reach for orange to mean "warning" or blue to mean "link". Red
+   is --destructive, and a link is --foreground with an underline. Spending
+   either hue on something that is not an actor spends the signal with it.
+
+   Each actor gets three values:
+
+     --<actor>              the accent. Dots, icons, hairlines.
+     --<actor>-surface      the fill. Message bubbles, mode chips.
+     --<actor>-foreground   text, on the surface above or on the card.
 --------------------------------------------------------------------------- */
 
 @theme inline {
   --color-label: var(--label);
   --color-timestamp: var(--timestamp);
-  --color-bubble-agent: var(--bubble-agent);
-  --color-unread: var(--unread);
-  --color-attention: var(--attention);
+
+  --color-human: var(--human);
+  --color-human-surface: var(--human-surface);
+  --color-human-foreground: var(--human-foreground);
+
+  --color-agent: var(--agent);
+  --color-agent-surface: var(--agent-surface);
+  --color-agent-foreground: var(--agent-foreground);
+
   --color-ongoing: var(--ongoing);
 }
 
 :root {
   --label: #5d5d5d;
   --timestamp: #999999;
-  --bubble-agent: #cfe8ff;
-  --unread: #0088ff;
-  /* The "needs a person" orange. Carried by the section icon, and only
-     there — the row text stays black, so the colour marks the bucket
-     rather than shouting through the whole list. */
-  --attention: #f97316;
-  /* Open cases. Purple reads as "running" next to the attention orange
-     without competing with it for urgency. */
+
+  /* A person: the operator's own messages, and anything on their desk. */
+  --human: #f97316;
+  --human-surface: #ffe4cc;
+  --human-foreground: #b4440a;
+
+  /* The agent: what it says, and what it is doing on its own. */
+  --agent: #0088ff;
+  --agent-surface: #cfe8ff;
+  --agent-foreground: #0b5bb5;
+
+  /* Open cases in the navigation. Purple reads as "running" beside the two
+     actor hues without laying claim to either of them. */
   --ongoing: #8b5cf6;
 }
 
 .dark {
   --label: oklch(0.75 0 0);
   --timestamp: oklch(0.65 0 0);
-  --bubble-agent: oklch(0.38 0.06 250);
-  --unread: #0088ff;
-  /* Lifted on dark, where #f97316 goes muddy against the panel. */
-  --attention: oklch(0.75 0.17 55);
+
+  /* Both families are lifted and desaturated on dark, where the light-mode
+     values go muddy against the panel. */
+  --human: oklch(0.78 0.16 55);
+  --human-surface: oklch(0.34 0.075 52);
+  --human-foreground: oklch(0.86 0.12 62);
+
+  --agent: oklch(0.72 0.15 247);
+  --agent-surface: oklch(0.38 0.06 250);
+  --agent-foreground: oklch(0.87 0.08 245);
+
   --ongoing: oklch(0.72 0.16 295);
 }

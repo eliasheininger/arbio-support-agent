@@ -1,5 +1,6 @@
 "use client";
 
+import { ActorTag } from "@/components/dashboard/actor-tag";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,6 +42,11 @@ export function ApprovalCard({
       )}
     >
       <CardHeader className="gap-1">
+        {/* The gate is the clearest "your move" on the screen, so it wears
+            the same orange eyebrow as a human task in the side panel. */}
+        <ActorTag actor="human" state="running" className="mb-1">
+          Needs your approval
+        </ActorTag>
         <CardTitle className="text-base leading-6 font-medium">
           {approval.title}
         </CardTitle>
