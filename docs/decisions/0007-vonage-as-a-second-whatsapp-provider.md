@@ -16,15 +16,12 @@ join it. Our Meta account plays no part in it.
 
 ## Decision
 
-Add **Vonage's Messages API** as a third transport, `WHATSAPP_MODE=vonage`. Meta
-stays the provider for production; this is what can answer today.
+Replace Meta's Cloud API transport with **Vonage's Messages API** (`WHATSAPP_MODE=vonage`),
+keeping `mock` for the local simulator.
 
-- **One provider at a time.** A guest writes to one number and must be answered
-  from it. In vonage mode, real messages from Meta are ignored.
-- **Its own webhook.** Vonage's payloads, signature, and retries differ from
-  Meta's, so `/api/whatsapp/vonage` verifies and normalises them
-  (`src/lib/whatsapp/vonage/`). From there on both providers share
-  `receive.ts`, so the agent and the dashboard cannot tell them apart.
+- **Single webhook.** `/api/whatsapp/webhook` verifies and normalises Vonage's
+  payloads, persists inbound messages and delivery receipts, saves photos,
+  transcribes voice messages, and dispatches agent turns.
 - **No SDK.** It is one POST and one JWT check.
 - **The signature covers the body.** Vonage calls checking `payload_hash`
   optional. We require it; without it a captured token authenticates any body.

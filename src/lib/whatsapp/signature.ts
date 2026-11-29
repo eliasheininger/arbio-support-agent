@@ -1,93 +1,128 @@
 /**
  * Inbound webhook authentication.
  *
- * Meta signs every webhook POST with an HMAC-SHA256 of the *raw* request body,
- * keyed with the app secret, and sends it as `X-Hub-Signature-256: sha256=<hex>`.
+ * Vonage sends a JWT in `Authorization: Bearer …`, signed HS256 with the
+ * account's signature secret. The body is covered by the `payload_hash` claim.
  *
- * Two things matter and are easy to get wrong:
+ * Three things matter and are easy to get wrong:
  *
  *   1. Hash the raw bytes. Parsing JSON and re-serialising it changes key order
  *      and whitespace, and the digest no longer matches.
- *   2. Compare in constant time, so a wrong signature does not leak how much of
+ *   2. Check `payload_hash`. Vonage calls that optional; without it, one
+ *      captured token would authenticate any body.
+ *   3. Compare in constant time, so a wrong signature does not leak how much of
  *      it was right.
  *
- * The signature covers the body only — there is no timestamp, so a captured
- * payload stays valid forever and can be replayed. Idempotency by provider
- * message id is what actually defends against that; see conversations/store.ts.
+ * The token's age is not checked: Vonage retries a delivery for 24 hours. A
+ * replay can only repeat the same body, and idempotency by provider message id
+ * absorbs that; see conversations/store.ts.
  */
 
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
-export const SIGNATURE_HEADER = "x-hub-signature-256";
-const SIGNATURE_PREFIX = "sha256=";
-
-/** Signs a raw body exactly as Meta does. Used by the local simulator. */
-export function sign(rawBody: string, appSecret: string): string {
-  const digest = createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex");
-  return `${SIGNATURE_PREFIX}${digest}`;
-}
+import type { WhatsAppConfig } from "./config";
 
 export type SignatureResult =
   | { valid: true }
   | { valid: false; reason: string };
 
-/**
- * Verifies the `X-Hub-Signature-256` header against the raw body.
- *
- * @param rawBody the untouched request body, as read by `request.text()`
- * @param header  the header value, or null when absent
- */
-export function verifySignature(
+interface Account {
+  apiKey: string;
+  signatureSecret: string;
+}
+
+function sha256(body: string): Buffer {
+  return createHash("sha256").update(body, "utf8").digest();
+}
+
+function hmac(content: string, secret: string): Buffer {
+  return createHmac("sha256", secret).update(content).digest();
+}
+
+function equal(a: Buffer, b: Buffer): boolean {
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The `Authorization` header Vonage would send. Used by the local simulator. */
+export function sign(rawBody: string, { apiKey, signatureSecret }: Account): string {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const content = [
+    encode({ alg: "HS256", typ: "JWT" }),
+    encode({
+      iat: Math.floor(Date.now() / 1000),
+      jti: randomUUID(),
+      iss: "Vonage",
+      payload_hash: sha256(rawBody).toString("hex"),
+      api_key: apiKey,
+    }),
+  ].join(".");
+  return `Bearer ${content}.${hmac(content, signatureSecret).toString("base64url")}`;
+}
+
+function decode(segment: string): unknown {
+  return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+}
+
+function verifySignature(
   rawBody: string,
   header: string | null,
-  appSecret: string,
+  { apiKey, signatureSecret }: Account,
 ): SignatureResult {
-  if (!header) {
-    return { valid: false, reason: `missing ${SIGNATURE_HEADER} header` };
-  }
-  if (!header.startsWith(SIGNATURE_PREFIX)) {
-    return { valid: false, reason: `expected ${SIGNATURE_PREFIX} prefix` };
-  }
+  const token = /^Bearer (\S+)$/i.exec(header ?? "")?.[1];
+  if (!token) return { valid: false, reason: "no bearer token" };
 
-  const received = Buffer.from(header.slice(SIGNATURE_PREFIX.length), "hex");
-  const expected = Buffer.from(
-    createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex"),
-    "hex",
-  );
+  const segments = token.split(".");
+  if (segments.length !== 3) return { valid: false, reason: "the token is not a JWT" };
+  const [head, payload, signature] = segments;
 
-  // timingSafeEqual throws on a length mismatch, so check that first. A hex
-  // digest of the wrong length is malformed, not merely incorrect.
-  if (received.length !== expected.length) {
-    return { valid: false, reason: "signature length mismatch" };
-  }
-  if (!timingSafeEqual(received, expected)) {
+  if (!equal(Buffer.from(signature, "base64url"), hmac(`${head}.${payload}`, signatureSecret))) {
     return { valid: false, reason: "signature mismatch" };
+  }
+
+  let claims: { payload_hash?: unknown; api_key?: unknown };
+  try {
+    // The algorithm is fixed above; the header only gets to agree with it.
+    if ((decode(head) as { alg?: unknown }).alg !== "HS256") {
+      return { valid: false, reason: "the token is not HS256" };
+    }
+    claims = decode(payload) as typeof claims;
+  } catch {
+    return { valid: false, reason: "unreadable token" };
+  }
+
+  if (claims.api_key !== apiKey) return { valid: false, reason: "signed for another account" };
+  if (typeof claims.payload_hash !== "string") {
+    return { valid: false, reason: "the token has no payload_hash" };
+  }
+  if (!equal(Buffer.from(claims.payload_hash, "hex"), sha256(rawBody))) {
+    return { valid: false, reason: "the body does not match payload_hash" };
   }
   return { valid: true };
 }
 
 /**
- * The webhook GET handshake. Meta calls the endpoint once when the callback URL
- * is saved, with the verify token we configured on the app. We echo
- * `hub.challenge` back as plain text to prove we own the endpoint.
- *
- * @returns the challenge to echo, or null when the request should be rejected
+ * The weaker alternative, for an account whose signature secret is not at hand:
+ * a token only Vonage and we know, in the url. TLS protects it and the body.
  */
-export function resolveVerificationChallenge(
-  searchParams: URLSearchParams,
-  verifyToken: string,
-): string | null {
-  const mode = searchParams.get("hub.mode");
-  const token = searchParams.get("hub.verify_token");
-  const challenge = searchParams.get("hub.challenge");
+function verifyToken(received: string | null, expected: string): SignatureResult {
+  return received !== null && equal(Buffer.from(received), Buffer.from(expected))
+    ? { valid: true }
+    : { valid: false, reason: "wrong or missing token in the url" };
+}
 
-  if (mode !== "subscribe" || !challenge) return null;
-  if (!token) return null;
-
-  // Constant-time compare: the verify token is a shared secret too.
-  const a = Buffer.from(token, "utf8");
-  const b = Buffer.from(verifyToken, "utf8");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
-
-  return challenge;
+/**
+ * Whether a webhook request comes from Vonage.
+ *
+ * @param rawBody the untouched request body, as read by `request.text()`
+ */
+export function verifyWebhook(
+  rawBody: string,
+  request: { authorization: string | null; token: string | null },
+  { apiKey, signatureSecret, webhookToken }: WhatsAppConfig,
+): SignatureResult {
+  if (signatureSecret) {
+    return verifySignature(rawBody, request.authorization, { apiKey, signatureSecret });
+  }
+  if (webhookToken) return verifyToken(request.token, webhookToken);
+  return { valid: false, reason: "no secret to check it with" };
 }

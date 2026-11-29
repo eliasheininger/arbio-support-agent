@@ -16,7 +16,7 @@ import { existsSync } from "node:fs";
 /** Same order as Next: .env.local wins, and neither overrides the shell. */
 for (const file of [".env.local", ".env"]) if (existsSync(file)) process.loadEnvFile(file);
 
-const WEBHOOK_PATH = "/api/whatsapp/vonage";
+const WEBHOOK_PATH = "/api/whatsapp/webhook";
 const SANDBOX = "messages-sandbox.nexmo.com";
 const ALLOW_PUBLIC = "--allow-public-dashboard";
 

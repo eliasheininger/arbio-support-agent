@@ -60,7 +60,6 @@ interface TranscriptResponse {
 interface SimulatorProps {
   mode: WhatsAppMode;
   businessPhoneNumber: string;
-  graphApiVersion: string;
 }
 
 /** A plausible German mobile number, since Arbio's tenants are in Europe. */
@@ -109,7 +108,6 @@ const POLL_INTERVAL_MS = 1500;
 export function Simulator({
   mode,
   businessPhoneNumber,
-  graphApiVersion,
 }: SimulatorProps) {
   const [waId, setWaId] = React.useState(DEFAULT_WA_ID);
   const [profileName, setProfileName] = React.useState(DEFAULT_PROFILE_NAME);
@@ -319,7 +317,6 @@ export function Simulator({
       <Header
         mode={mode}
         businessPhoneNumber={businessPhoneNumber}
-        graphApiVersion={graphApiVersion}
         serviceWindow={conversation?.serviceWindow}
         onReset={resetAll}
         busy={busy}
@@ -601,14 +598,12 @@ export function Simulator({
 function Header({
   mode,
   businessPhoneNumber,
-  graphApiVersion,
   serviceWindow,
   onReset,
   busy,
 }: {
   mode: WhatsAppMode;
   businessPhoneNumber: string;
-  graphApiVersion: string;
   serviceWindow?: ServiceWindow;
   onReset: () => void | Promise<void>;
   busy: boolean;
@@ -620,7 +615,7 @@ function Header({
           WhatsApp simulator
         </h1>
         <p className="text-sm text-muted-foreground">
-          Signed Cloud API payloads, delivered to the real webhook.
+          Signed Vonage payloads, delivered to the real webhook.
         </p>
       </div>
 
@@ -630,7 +625,6 @@ function Header({
             ? "mock — no network"
             : `${mode} — simulated chats stay local`}
         </Badge>
-        <Badge variant="outline">{graphApiVersion}</Badge>
         <Badge variant="outline">+{businessPhoneNumber}</Badge>
         {serviceWindow ? (
           <Badge variant={serviceWindow.open ? "outline" : "destructive"}>

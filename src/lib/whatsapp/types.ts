@@ -1,133 +1,58 @@
 /**
- * WhatsApp Cloud API wire types.
+ * Vonage Messages API wire types, WhatsApp channel only.
  *
- * These mirror Meta's payloads field for field. They are the *wire* format,
- * not our domain model — `normalize.ts` converts between the two. Keeping them
- * separate means a Graph API change touches one file.
- *
- * Shapes verified against Meta's messages webhook reference and the text
- * message send reference (Graph API v27.0).
+ * These are the *wire* format, not our domain model — `normalize.ts` converts
+ * between the two. From the Messages API OpenAPI reference, version 1.22.0.
  */
 
 /* -------------------------------------------------------------------------- */
-/* Inbound: webhook notifications                                             */
+/* Inbound: webhook requests, one message or one status each                  */
 /* -------------------------------------------------------------------------- */
 
-export interface WebhookPayload {
-  object: "whatsapp_business_account";
-  entry: WebhookEntry[];
-}
-
-export interface WebhookEntry {
-  /** WhatsApp Business Account id. */
-  id: string;
-  changes: WebhookChange[];
-}
-
-export interface WebhookChange {
-  value: WebhookValue;
-  field: "messages" | string;
-}
-
-export interface WebhookValue {
-  messaging_product: "whatsapp";
-  metadata: {
-    display_phone_number: string;
-    phone_number_id: string;
-  };
-  contacts?: WebhookContact[];
-  /** Present on inbound messages. */
-  messages?: WebhookMessage[];
-  /** Present on delivery receipts. Never alongside `messages`. */
-  statuses?: WebhookStatus[];
-}
-
-export interface WebhookContact {
-  profile?: { name?: string };
-  /** Absent for users identified by username, like `WebhookMessage.from`. */
-  wa_id?: string;
-  /** Business-scoped user id. Present for users identified by username. */
-  user_id?: string;
-}
-
-/** Message types we handle explicitly; anything else falls through as unsupported. */
-export type WebhookMessageType =
-  | "text"
-  | "image"
-  | "audio"
-  | "document"
-  | "video"
-  | "sticker"
-  | "location"
-  | "contacts"
-  | "button"
-  | "interactive"
-  | "order"
-  | "reaction"
-  | "system"
-  | "unknown";
-
-export interface WebhookMessage {
-  /** Tenant's phone number. May be absent for username-identified users. */
-  from?: string;
-  from_user_id?: string;
-  /** Provider message id, "wamid.…". The idempotency key. */
-  id: string;
-  /** Unix seconds, as a string. */
-  timestamp: string;
-  type: WebhookMessageType;
-  text?: { body: string };
-  image?: WebhookMedia;
-  /** `voice` is true for a recording, false for a forwarded audio file. */
-  audio?: WebhookMedia & { voice?: boolean };
-  video?: WebhookMedia;
-  document?: WebhookMedia & { filename?: string };
-  sticker?: WebhookMedia;
-  location?: {
-    latitude: number;
-    longitude: number;
-    name?: string;
-    address?: string;
-  };
-  /** `emoji` is absent when the tenant takes a reaction back. */
-  reaction?: { message_id: string; emoji?: string };
-  /** Set when the tenant replies to a specific message. */
-  context?: { from?: string; id?: string };
-  errors?: WebhookError[];
-}
-
+/** A file a tenant sent. Vonage says where it is, but not what it is. */
 export interface WebhookMedia {
-  id: string;
-  mime_type?: string;
-  sha256?: string;
+  url: string;
+  name?: string;
   caption?: string;
 }
 
-export interface WebhookStatus {
-  /** The wamid of the message we sent. */
-  id: string;
-  status: "sent" | "delivered" | "read" | "failed";
+/** A tenant's message. */
+export interface WebhookMessage {
+  channel: string;
+  /** The idempotency key. */
+  message_uuid: string;
+  /** Our number, without a leading plus. */
+  to: string;
+  /** The tenant's number, or a business-scoped id if they hide it. */
+  from: string;
   timestamp: string;
-  recipient_id: string;
-  recipient_user_id?: string;
-  conversation?: {
-    id: string;
-    origin?: { type: string };
-    expiration_timestamp?: string;
-  };
-  pricing?: {
-    billable?: boolean;
-    pricing_model?: string;
-    category?: string;
-  };
-  errors?: WebhookError[];
+  message_type: string;
+  profile?: { name?: string };
+  whatsapp?: { sender?: { wa_id?: string; user_id?: string } };
+  text?: string;
+  image?: WebhookMedia;
+  audio?: WebhookMedia;
+  file?: WebhookMedia;
+  location?: { lat: number; long: number; name?: string; address?: string };
+  /** `emoji` is absent when the tenant takes a reaction back. */
+  reaction?: { action?: "react" | "unreact"; emoji?: string };
 }
 
-export interface WebhookError {
-  code: number;
-  title: string;
-  message?: string;
-  error_data?: { details?: string };
+/** What became of a message we sent. */
+export interface WebhookStatus {
+  channel: string;
+  message_uuid: string;
+  to: string;
+  from: string;
+  timestamp: string;
+  status: "submitted" | "delivered" | "read" | "rejected" | "undeliverable";
+  error?: ProviderError;
+}
+
+export interface ProviderError {
+  type?: string;
+  title?: string;
+  detail?: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -146,43 +71,17 @@ export const MEDIA_MAX_BYTES = 20 * 1024 * 1024;
  */
 export const VOICE_MAX_BYTES = 4 * 1024 * 1024;
 
-/** Body text is capped at 4096 characters by Meta. */
+/** Body text is capped at 4096 characters by WhatsApp. */
 export const TEXT_BODY_MAX_LENGTH = 4096;
 
-export interface SendTextRequest {
-  messaging_product: "whatsapp";
-  recipient_type: "individual";
-  /** Recipient's phone number in international format. */
-  to?: string;
-  /** Business-scoped user id, in place of `to` when the number is hidden. */
-  recipient?: string;
-  type: "text";
-  text: {
-    body: string;
-    preview_url?: boolean;
-  };
+export interface SendRequest {
+  channel: "whatsapp";
+  message_type: "text";
+  to: string;
+  from: string;
+  text: string;
 }
 
 export interface SendResponse {
-  messaging_product: "whatsapp";
-  contacts: Array<{ input: string; wa_id: string }>;
-  messages: Array<{ id: string; message_status?: string }>;
-}
-
-/** `GET /<media-id>`. The url works for five minutes. */
-export interface MediaResponse {
-  url?: string;
-  mime_type?: string;
-  file_size?: number;
-}
-
-export interface SendErrorResponse {
-  error: {
-    message: string;
-    type?: string;
-    code: number;
-    error_subcode?: number;
-    error_data?: { details?: string };
-    fbtrace_id?: string;
-  };
+  message_uuid?: string;
 }

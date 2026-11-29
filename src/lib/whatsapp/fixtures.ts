@@ -1,147 +1,102 @@
 /**
- * Builders for Cloud API payloads, used by the local simulator.
+ * Builders for Vonage payloads, used by the local simulator.
  *
- * These produce byte-for-byte the shape Meta sends, so the simulator drives the
- * production webhook rather than a parallel test-only path. If this file drifts
- * from Meta's format, the webhook stops being tested — which is the point of
+ * These produce the shape Vonage sends, so the simulator drives the production
+ * webhook rather than a parallel test-only path. If this file drifts from
+ * Vonage's format, the webhook stops being tested — which is the point of
  * keeping the builders next to the types they build.
  */
 
-import { randomBytes } from "node:crypto";
+import type { DeliveryStatus } from "@/lib/conversations/types";
 
 import type { WhatsAppConfig } from "./config";
+import { extensionOf } from "./mime";
 import { simulatedMessageId } from "./simulated";
-import type {
-  WebhookPayload,
-  WebhookMessage,
-  WebhookStatus,
-  WebhookValue,
-} from "./types";
+import type { WebhookMedia, WebhookMessage, WebhookStatus } from "./types";
 
-/** Placeholder WhatsApp Business Account id for simulated payloads. */
-const MOCK_WABA_ID = "102290129340398";
-
-function unixSeconds(): string {
-  return Math.floor(Date.now() / 1000).toString();
+interface Sender {
+  waId: string;
+  profileName?: string;
 }
 
-function envelope(config: WhatsAppConfig, value: Omit<WebhookValue, "messaging_product" | "metadata">): WebhookPayload {
+function envelope(config: WhatsAppConfig, { waId, profileName }: Sender, messageId?: string) {
   return {
-    object: "whatsapp_business_account",
-    entry: [
-      {
-        id: MOCK_WABA_ID,
-        changes: [
-          {
-            value: {
-              messaging_product: "whatsapp",
-              metadata: {
-                display_phone_number: config.displayPhoneNumber,
-                phone_number_id: config.phoneNumberId,
-              },
-              ...value,
-            },
-            field: "messages",
-          },
-        ],
-      },
-    ],
+    channel: "whatsapp",
+    message_uuid: messageId ?? simulatedMessageId(),
+    to: config.number,
+    from: waId,
+    timestamp: new Date().toISOString(),
+    profile: { name: profileName },
+    whatsapp: { sender: { wa_id: waId } },
   };
+}
+
+/** The type travels in the file's name, as it does in Vonage's payloads. */
+function file(basename: string, url: string, mimeType: string): WebhookMedia {
+  const extension = extensionOf(mimeType);
+  return { url, name: extension ? `${basename}.${extension}` : basename };
 }
 
 /** An inbound text message, as if a tenant had just typed it. */
 export function inboundTextPayload(
   config: WhatsAppConfig,
-  params: { waId: string; profileName?: string; body: string; messageId?: string },
-): WebhookPayload {
-  const message: WebhookMessage = {
-    from: params.waId,
-    id: params.messageId ?? simulatedMessageId(),
-    timestamp: unixSeconds(),
-    type: "text",
-    text: { body: params.body },
+  params: Sender & { body: string; messageId?: string },
+): WebhookMessage {
+  return {
+    ...envelope(config, params, params.messageId),
+    message_type: "text",
+    text: params.body,
   };
-
-  return envelope(config, {
-    contacts: [{ profile: { name: params.profileName }, wa_id: params.waId }],
-    messages: [message],
-  });
 }
 
 /** An inbound image, for the photo-of-the-blocked-sink case. */
 export function inboundImagePayload(
   config: WhatsAppConfig,
-  params: {
-    waId: string;
-    profileName?: string;
-    caption?: string;
-    mediaId?: string;
-    mimeType?: string;
-  },
-): WebhookPayload {
-  const message: WebhookMessage = {
-    from: params.waId,
-    id: simulatedMessageId(),
-    timestamp: unixSeconds(),
-    type: "image",
-    image: {
-      id: params.mediaId ?? `mock-media-${randomBytes(6).toString("hex")}`,
-      mime_type: params.mimeType ?? "image/png",
-      sha256: randomBytes(32).toString("base64"),
-      caption: params.caption,
-    },
+  params: Sender & { mediaUrl: string; mimeType: string; caption?: string },
+): WebhookMessage {
+  return {
+    ...envelope(config, params),
+    message_type: "image",
+    image: { ...file("image", params.mediaUrl, params.mimeType), caption: params.caption },
   };
-
-  return envelope(config, {
-    contacts: [{ profile: { name: params.profileName }, wa_id: params.waId }],
-    messages: [message],
-  });
 }
 
-/** An inbound voice message. The recording itself is fetched by its media id. */
+/** An inbound voice message. The recording itself is fetched by its url. */
 export function inboundVoicePayload(
   config: WhatsAppConfig,
-  params: { waId: string; profileName?: string; mediaId: string; mimeType: string },
-): WebhookPayload {
-  const message: WebhookMessage = {
-    from: params.waId,
-    id: simulatedMessageId(),
-    timestamp: unixSeconds(),
-    type: "audio",
-    audio: {
-      id: params.mediaId,
-      mime_type: params.mimeType,
-      sha256: randomBytes(32).toString("base64"),
-      voice: true,
-    },
+  params: Sender & { mediaUrl: string; mimeType: string },
+): WebhookMessage {
+  return {
+    ...envelope(config, params),
+    message_type: "audio",
+    audio: file("audio", params.mediaUrl, params.mimeType),
   };
-
-  return envelope(config, {
-    contacts: [{ profile: { name: params.profileName }, wa_id: params.waId }],
-    messages: [message],
-  });
 }
+
+/** What can become of a message once it was sent. */
+export type ReportedStatus = Exclude<DeliveryStatus, "pending">;
+
+const STATUS: Readonly<Record<ReportedStatus, WebhookStatus["status"]>> = {
+  sent: "submitted",
+  delivered: "delivered",
+  read: "read",
+  failed: "undeliverable",
+};
 
 /** A delivery receipt for a message we sent. */
 export function statusPayload(
   config: WhatsAppConfig,
-  params: {
-    providerMessageId: string;
-    status: WebhookStatus["status"];
-    waId: string;
-  },
-): WebhookPayload {
-  const status: WebhookStatus = {
-    id: params.providerMessageId,
-    status: params.status,
-    timestamp: unixSeconds(),
-    recipient_id: params.waId,
-    conversation: {
-      id: randomBytes(16).toString("hex"),
-      origin: { type: "service" },
-    },
-    pricing: { billable: true, pricing_model: "CBP", category: "service" },
+  params: { providerMessageId: string; status: ReportedStatus; waId: string },
+): WebhookStatus {
+  return {
+    channel: "whatsapp",
+    message_uuid: params.providerMessageId,
+    to: params.waId,
+    from: config.number,
+    timestamp: new Date().toISOString(),
+    status: STATUS[params.status],
+    ...(params.status === "failed"
+      ? { error: { title: "1320", detail: "Simulated: the message could not be delivered" } }
+      : {}),
   };
-
-  return envelope(config, { statuses: [status] });
 }

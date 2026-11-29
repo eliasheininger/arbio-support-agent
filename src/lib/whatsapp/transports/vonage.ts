@@ -8,10 +8,14 @@
  * delivered one; delivery is reported through the webhook.
  */
 
-import type { VonageConfig } from "../config";
-import { TEXT_BODY_MAX_LENGTH } from "../types";
-import { describeError } from "../vonage/normalize";
-import type { VonageError, VonageSendRequest, VonageSendResponse } from "../vonage/types";
+import type { WhatsAppConfig } from "../config";
+import { describeError } from "../normalize";
+import {
+  TEXT_BODY_MAX_LENGTH,
+  type ProviderError,
+  type SendRequest,
+  type SendResponse,
+} from "../types";
 import {
   MEDIA_TIMEOUT_MS,
   describeNetworkError,
@@ -31,14 +35,14 @@ const RATE_LIMIT_DELAYS_MS = [1_200, 2_500, 5_000];
 function errorMessage(status: number, text: string): string {
   let reason: string | undefined;
   try {
-    reason = describeError(JSON.parse(text) as VonageError);
+    reason = describeError(JSON.parse(text) as ProviderError);
   } catch {
     // Not JSON; the status says enough. The body may be a whole HTML page.
   }
   return [`Vonage ${status}`, reason].filter(Boolean).join(": ");
 }
 
-export function createVonageTransport(config: VonageConfig): WhatsAppTransport {
+export function createVonageTransport(config: WhatsAppConfig): WhatsAppTransport {
   const endpoint = `https://${config.apiHost}/v1/messages`;
   const credentials = Buffer.from(`${config.apiKey}:${config.apiSecret}`).toString("base64");
 
@@ -54,7 +58,7 @@ export function createVonageTransport(config: VonageConfig): WhatsAppTransport {
         };
       }
 
-      const payload: VonageSendRequest = {
+      const payload: SendRequest = {
         channel: "whatsapp",
         message_type: "text",
         to,
@@ -96,9 +100,9 @@ export function createVonageTransport(config: VonageConfig): WhatsAppTransport {
         };
       }
 
-      let accepted: VonageSendResponse;
+      let accepted: SendResponse;
       try {
-        accepted = JSON.parse(text) as VonageSendResponse;
+        accepted = JSON.parse(text) as SendResponse;
       } catch {
         return { ok: false, error: `unparseable Vonage response: ${text.slice(0, 200)}`, retryable: false };
       }

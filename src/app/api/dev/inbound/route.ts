@@ -107,14 +107,15 @@ export async function POST(request: NextRequest): Promise<Response> {
     ? inboundVoicePayload(config, {
         waId,
         profileName,
-        mediaId: putSimulatedMedia(recording),
+        mediaUrl: putSimulatedMedia(recording),
         mimeType: typeof input.mimeType === "string" ? input.mimeType : "audio/wav",
       })
     : kind === "image"
       ? inboundImagePayload(config, {
           waId,
           profileName,
-          mediaId: await putSamplePhoto(),
+          mediaUrl: await putSamplePhoto(),
+          mimeType: "image/png",
           caption: typeof input.caption === "string" ? input.caption : undefined,
         })
       : inboundTextPayload(config, {

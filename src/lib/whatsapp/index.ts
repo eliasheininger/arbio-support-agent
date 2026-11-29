@@ -17,7 +17,6 @@ import type { Message, MessageAuthor } from "@/lib/conversations/types";
 
 import { resolveConfig, type WhatsAppConfig } from "./config";
 import { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
-import { createCloudTransport } from "./transports/cloud";
 import { createMockTransport } from "./transports/mock";
 import { createVonageTransport } from "./transports/vonage";
 import type { MediaResult, WhatsAppTransport } from "./transports/types";
@@ -34,8 +33,7 @@ export { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
 let cached: { config: WhatsAppConfig; transport: WhatsAppTransport } | undefined;
 
 function createTransport(config: WhatsAppConfig): WhatsAppTransport {
-  if (config.vonage) return createVonageTransport(config.vonage);
-  return config.mode === "cloud" ? createCloudTransport(config) : createMockTransport(config);
+  return config.mode === "vonage" ? createVonageTransport(config) : createMockTransport(config);
 }
 
 export function getTransport(): { config: WhatsAppConfig; transport: WhatsAppTransport } {

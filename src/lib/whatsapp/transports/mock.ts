@@ -36,7 +36,7 @@ export function createMockTransport(config: WhatsAppConfig): WhatsAppTransport {
       }
 
       console.log(
-        `[whatsapp:mock] ${config.displayPhoneNumber} -> ${to}: ${JSON.stringify(body)}`,
+        `[whatsapp:mock] ${config.number} -> ${to}: ${JSON.stringify(body)}`,
       );
 
       return { ok: true, providerMessageId: simulatedMessageId() };

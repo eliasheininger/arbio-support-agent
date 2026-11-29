@@ -57,7 +57,7 @@ export async function GET(): Promise<Response> {
 
   return Response.json({
     mode: config.mode,
-    businessPhoneNumber: config.displayPhoneNumber,
+    businessPhoneNumber: config.number,
     conversations,
   });
 }

@@ -9,9 +9,8 @@
 import type { NextRequest } from "next/server";
 
 import { isSimulatedMessageId, isSimulatorEnabled, resolveConfig } from "@/lib/whatsapp";
-import { statusPayload } from "@/lib/whatsapp/fixtures";
+import { statusPayload, type ReportedStatus } from "@/lib/whatsapp/fixtures";
 import { deliverToWebhook } from "@/lib/whatsapp/simulator";
-import type { WebhookStatus } from "@/lib/whatsapp/types";
 
 const STATUSES: ReadonlySet<string> = new Set(["sent", "delivered", "read", "failed"]);
 
@@ -56,7 +55,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   const payload = statusPayload(config, {
     providerMessageId,
     waId,
-    status: status as WebhookStatus["status"],
+    status: status as ReportedStatus,
   });
 
   const outcome = await deliverToWebhook(payload, config, request.nextUrl.origin);

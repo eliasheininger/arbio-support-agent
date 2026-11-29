@@ -37,8 +37,7 @@ export default async function SimulatorPage() {
   return (
     <Simulator
       mode={config.mode}
-      businessPhoneNumber={config.displayPhoneNumber}
-      graphApiVersion={config.graphApiVersion}
+      businessPhoneNumber={config.number}
     />
   );
 }

@@ -277,8 +277,8 @@ url as a secret.
 given above:
 
 ```bash
-tailscale funnel --bg --set-path=/api/whatsapp/vonage \
-  http://127.0.0.1:3000/api/whatsapp/vonage
+tailscale funnel --bg --set-path=/api/whatsapp/webhook \
+  http://127.0.0.1:3000/api/whatsapp/webhook
 ```
 
 **4. Check it, from outside:**

@@ -1,30 +1,15 @@
 /**
  * Wire format to domain model.
  *
- * A single webhook POST can carry several entries, each with several changes,
- * each with several messages or statuses. This flattens all of that into two
- * plain lists the rest of the app can loop over.
- *
  * Nothing here touches the store or the agent — it is a pure transformation,
  * which is what makes it the one place to look when a payload confuses us.
  */
 
 import type { InboundInput } from "@/lib/conversations/store";
-import type {
-  DeliveryStatus,
-  Message,
-  MessageKind,
-  MessageMedia,
-} from "@/lib/conversations/types";
+import type { DeliveryStatus, Message, MessageMedia } from "@/lib/conversations/types";
 
-import type {
-  WebhookMedia,
-  WebhookMessage,
-  WebhookPayload,
-  WebhookStatus,
-  WebhookValue,
-} from "./types";
-import type { VonageInbound } from "./vonage/types";
+import { mimeTypeOf } from "./mime";
+import type { ProviderError, WebhookMedia, WebhookMessage, WebhookStatus } from "./types";
 
 export interface NormalizedStatus {
   providerMessageId: string;
@@ -32,26 +17,41 @@ export interface NormalizedStatus {
   error?: string;
 }
 
-export interface NormalizedPayload {
-  inbound: InboundInput[];
-  statuses: NormalizedStatus[];
-  /** Changes for a number that is not ours, by phone number id. */
-  foreignNumbers: string[];
+export type NormalizedPayload =
+  | { kind: "message"; message: InboundInput }
+  | { kind: "status"; status: NormalizedStatus }
+  /** A message to a number that is not ours. */
+  | { kind: "foreign"; number: string };
+
+const STATUS: Readonly<Record<WebhookStatus["status"], DeliveryStatus>> = {
+  submitted: "sent",
+  delivered: "delivered",
+  read: "read",
+  rejected: "failed",
+  undeliverable: "failed",
+};
+
+/** Numbers are stored and compared without a plus. */
+function bare(number: string): string {
+  return number.replace(/^\+/, "");
 }
 
-/** Meta sends Unix seconds as a string. */
+/** ISO 8601, sometimes with a space for the "T". UTC when it names no zone. */
 function toIso(timestamp: string): string {
-  const seconds = Number.parseInt(timestamp, 10);
-  if (!Number.isFinite(seconds)) return new Date().toISOString();
-  return new Date(seconds * 1000).toISOString();
+  const iso = timestamp.trim().replace(" ", "T");
+  const date = new Date(/(Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
 }
 
-function toMedia(media: WebhookMedia & { filename?: string }): MessageMedia {
+/**
+ * `fallback` is for a file without a telling name: WhatsApp records voice
+ * messages as Ogg/Opus and delivers photos as JPEG.
+ */
+function toMedia(media: WebhookMedia, fallback?: string): MessageMedia {
   return {
-    providerId: media.id,
-    mimeType: media.mime_type,
+    providerId: media.url,
+    mimeType: mimeTypeOf(media.name ?? media.url) ?? fallback,
     caption: media.caption,
-    filename: media.filename,
   };
 }
 
@@ -59,18 +59,18 @@ function toMedia(media: WebhookMedia & { filename?: string }): MessageMedia {
  * Describes a message we cannot render as text.
  *
  * The agent needs *something* to reason about, and an operator reading the
- * transcript needs to know a voice note arrived rather than seeing a gap. The
- * full payload is kept on the message's `raw` field either way.
+ * transcript needs to know a video arrived rather than seeing a gap. The full
+ * payload is kept on the message's `raw` field either way.
  */
 function describeUnsupported(message: WebhookMessage): string {
-  switch (message.type) {
+  switch (message.message_type) {
     case "audio":
       return "[voice message]";
     case "video":
       return "[video]";
     case "sticker":
       return "[sticker]";
-    case "contacts":
+    case "contact":
       return "[shared a contact]";
     case "order":
       return "[order]";
@@ -79,139 +79,103 @@ function describeUnsupported(message: WebhookMessage): string {
         ? `[reacted ${message.reaction.emoji}]`
         : "[removed a reaction]";
     case "button":
-    case "interactive":
+    case "reply":
       return "[tapped a button]";
-    case "system":
-      return "[system message]";
     default:
-      return `[unsupported message: ${message.type}]`;
+      return `[unsupported message: ${message.message_type}]`;
   }
 }
 
-interface Classified {
-  kind: MessageKind;
-  text?: string;
-  media?: MessageMedia;
-  location?: InboundInput["location"];
-}
-
-function classify(message: WebhookMessage): Classified {
-  switch (message.type) {
+function classify(
+  message: WebhookMessage,
+): Pick<InboundInput, "kind" | "text" | "media" | "location"> {
+  switch (message.message_type) {
     case "text":
-      return { kind: "text", text: message.text?.body ?? "" };
+      return { kind: "text", text: message.text ?? "" };
 
     case "image":
-      return message.image
-        ? { kind: "media", media: toMedia(message.image), text: message.image.caption }
-        : { kind: "unsupported", text: describeUnsupported(message) };
+      if (!message.image?.url) break;
+      return {
+        kind: "media",
+        media: toMedia(message.image, "image/jpeg"),
+        text: message.image.caption,
+      };
 
-    case "document":
-      return message.document
-        ? {
-            kind: "media",
-            media: toMedia(message.document),
-            text: message.document.caption,
-          }
-        : { kind: "unsupported", text: describeUnsupported(message) };
+    case "file":
+      if (!message.file?.url) break;
+      return {
+        kind: "media",
+        media: { ...toMedia(message.file), filename: message.file.name },
+        text: message.file.caption,
+      };
 
     case "audio":
-      return message.audio
-        ? {
-            kind: "media",
-            // Recorded as pending, so a message that arrives meanwhile can see
-            // that there is something still to read (speech/transcribe.ts).
-            media: { ...toMedia(message.audio), transcription: { state: "pending" } },
-          }
-        : { kind: "unsupported", text: describeUnsupported(message) };
+      if (!message.audio?.url) break;
+      return {
+        kind: "media",
+        // Recorded as pending, so a message that arrives meanwhile can see
+        // that there is something still to read (speech/transcribe.ts).
+        media: { ...toMedia(message.audio, "audio/ogg"), transcription: { state: "pending" } },
+      };
 
-    case "location":
-      return message.location
-        ? { kind: "location", location: message.location }
-        : { kind: "unsupported", text: describeUnsupported(message) };
-
-    default:
-      return { kind: "unsupported", text: describeUnsupported(message) };
+    case "location": {
+      if (!message.location) break;
+      const { lat, long, name, address } = message.location;
+      return { kind: "location", location: { latitude: lat, longitude: long, name, address } };
+    }
   }
+  return { kind: "unsupported", text: describeUnsupported(message) };
 }
 
-function normalizeMessage(
-  message: WebhookMessage,
-  value: WebhookValue,
-): InboundInput | null {
-  // Identify the tenant. `from` is the phone number; for users identified by a
-  // username Meta omits it and only a business-scoped id is available. Without
-  // either we cannot attribute the message, so drop it rather than guess.
-  const contact = value.contacts?.[0];
-  const waId = message.from ?? contact?.wa_id ?? message.from_user_id;
-  if (!waId) return null;
-
-  const { kind, text, media, location } = classify(message);
-
-  return {
-    waId,
-    profileName: contact?.profile?.name,
-    providerMessageId: message.id,
-    kind,
-    text,
-    media,
-    location,
-    createdAt: toIso(message.timestamp),
-    raw: message,
-  };
+export function describeError(error: ProviderError | undefined): string | undefined {
+  return [error?.title, error?.detail].filter(Boolean).join(": ") || undefined;
 }
 
-function normalizeStatus(status: WebhookStatus): NormalizedStatus {
-  const error = status.errors?.[0];
-  return {
-    providerMessageId: status.id,
-    status: status.status,
-    error: error ? `${error.code} ${error.title}` : undefined,
-  };
+function isStatus(value: WebhookMessage | WebhookStatus): value is WebhookStatus {
+  return "status" in value && Object.hasOwn(STATUS, value.status);
 }
 
 /**
- * Flattens a webhook payload.
+ * Null when the payload is not a WhatsApp message or status we understand. That
+ * must not fail the request, or Vonage retries it for a day.
  *
- * Unknown `field` values are skipped: a WhatsApp Business Account emits
- * notifications we have not subscribed to or do not care about, and they must
- * not fail the request — Meta would retry a payload we will never want.
- *
- * So are changes for another phone number. One app receives the webhooks of
- * every number it is subscribed to, and replies always leave from ours: a
- * message to a different number would be answered from the wrong one. The
- * dashboard's "Test" button sends such a payload too.
+ * Replies always leave from `number`, so a message to another one is not ours:
+ * it would be answered from the wrong number.
  */
-export function normalizePayload(
-  payload: WebhookPayload,
-  phoneNumberId: string,
-): NormalizedPayload {
-  const inbound: InboundInput[] = [];
-  const statuses: NormalizedStatus[] = [];
-  const foreignNumbers: string[] = [];
+export function normalizePayload(value: unknown, number: string): NormalizedPayload | null {
+  if (typeof value !== "object" || value === null) return null;
+  const payload = value as WebhookMessage | WebhookStatus;
+  if (payload.channel !== "whatsapp" || typeof payload.message_uuid !== "string") return null;
 
-  for (const entry of payload.entry ?? []) {
-    for (const change of entry.changes ?? []) {
-      if (change.field !== "messages") continue;
-      const value = change.value;
-      if (!value) continue;
-
-      const addressee = value.metadata?.phone_number_id;
-      if (addressee !== phoneNumberId) {
-        foreignNumbers.push(addressee ?? "unknown");
-        continue;
-      }
-
-      for (const message of value.messages ?? []) {
-        const normalized = normalizeMessage(message, value);
-        if (normalized) inbound.push(normalized);
-      }
-      for (const status of value.statuses ?? []) {
-        statuses.push(normalizeStatus(status));
-      }
-    }
+  if (isStatus(payload)) {
+    return {
+      kind: "status",
+      status: {
+        providerMessageId: payload.message_uuid,
+        status: STATUS[payload.status],
+        error: describeError(payload.error),
+      },
+    };
   }
 
-  return { inbound, statuses, foreignNumbers };
+  if (typeof payload.message_type !== "string" || typeof payload.to !== "string") return null;
+  // Absent for a tenant who hides their number; then `from` is their id.
+  const sender = payload.whatsapp?.sender?.wa_id ?? payload.from;
+  if (typeof sender !== "string") return null;
+
+  if (bare(payload.to) !== bare(number)) return { kind: "foreign", number: payload.to };
+
+  return {
+    kind: "message",
+    message: {
+      waId: bare(sender),
+      profileName: payload.profile?.name,
+      providerMessageId: payload.message_uuid,
+      ...classify(payload),
+      createdAt: toIso(payload.timestamp ?? ""),
+      raw: payload,
+    },
+  };
 }
 
 /**
@@ -221,19 +185,7 @@ export function normalizePayload(
  * on our reply must not start another agent turn.
  */
 export function isReaction(message: Pick<Message, "raw">): boolean {
-  // Meta's payload and Vonage's name the type differently.
-  const raw = message.raw as Partial<WebhookMessage & VonageInbound> | undefined;
-  return raw?.type === "reaction" || raw?.message_type === "reaction";
-}
-
-/**
- * A shallow structural check before trusting a parsed body.
- *
- * The signature already proves the payload came from Meta, so this guards
- * against shape drift rather than against an attacker.
- */
-export function isWebhookPayload(value: unknown): value is WebhookPayload {
-  if (typeof value !== "object" || value === null) return false;
-  const candidate = value as Partial<WebhookPayload>;
-  return candidate.object === "whatsapp_business_account" && Array.isArray(candidate.entry);
+  // `type` is how Meta's payloads name it, in messages from before Vonage.
+  const raw = message.raw as { message_type?: string; type?: string } | undefined;
+  return raw?.message_type === "reaction" || raw?.type === "reaction";
 }

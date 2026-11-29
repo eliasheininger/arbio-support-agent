@@ -1,5 +1,5 @@
 /**
- * Delivers a simulated payload to our own webhook, signed as Meta would sign it.
+ * Delivers a simulated payload to our own webhook, signed as Vonage would sign it.
  *
  * This is the whole trick behind developing without a phone number. Rather than
  * a test-only code path that writes to the store directly, the simulator makes a
@@ -14,8 +14,7 @@
 
 import type { WhatsAppConfig } from "./config";
 import { sign } from "./signature";
-import { SIGNATURE_HEADER } from "./signature";
-import type { WebhookPayload } from "./types";
+import type { WebhookMessage, WebhookStatus } from "./types";
 
 export interface DeliveryOutcome {
   ok: boolean;
@@ -26,21 +25,28 @@ export interface DeliveryOutcome {
 }
 
 export async function deliverToWebhook(
-  payload: WebhookPayload,
+  payload: WebhookMessage | WebhookStatus,
   config: WhatsAppConfig,
   origin: string,
 ): Promise<DeliveryOutcome> {
   // Serialise once. The signature must cover these exact bytes, so the same
   // string is both hashed and sent — never re-stringified in between.
   const rawBody = JSON.stringify(payload);
-  const signature = sign(rawBody, config.appSecret);
+  const url = new URL(`${origin}/api/whatsapp/webhook`);
+  const headers: Record<string, string> = { "content-type": "application/json" };
 
-  const response = await fetch(`${origin}/api/whatsapp/webhook`, {
+  if (config.signatureSecret) {
+    headers.authorization = sign(rawBody, {
+      apiKey: config.apiKey,
+      signatureSecret: config.signatureSecret,
+    });
+  } else if (config.webhookToken) {
+    url.searchParams.set("token", config.webhookToken);
+  }
+
+  const response = await fetch(url, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      [SIGNATURE_HEADER]: signature,
-    },
+    headers,
     body: rawBody,
     cache: "no-store",
   });
