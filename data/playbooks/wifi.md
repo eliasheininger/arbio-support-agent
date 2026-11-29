@@ -9,7 +9,7 @@
    password. `get_apartment` gives the network name and where the router is.
 3. If it still fails, share the wifi of a neighbouring flat where that is
    possible. You can also use `search_web` (topic `news`) to check for a live
-   ISP outage in the apartment's postal code, and to suggest a nearby café or
+   ISP outage in the postal code from `get_apartment`, and to suggest a nearby café or
    coworking space with Wi-Fi if the guest is working from the flat.
 4. Report it to the local repair team and raise a repair job.
 5. Offer compensation within the limits.

@@ -151,6 +151,8 @@ export interface EquipmentView {
 export interface UnitView {
   unitId: string;
   name?: string;
+  /** Street, postal code and city: enough to look something up nearby. */
+  address?: string;
   description?: string;
   unitType?: string;
   floor?: number;
@@ -200,6 +202,17 @@ function ancestorsForUnit(unit: Unit): Property[] {
     node = node.parent ? byPmsId.get(node.parent) : undefined;
   }
   return chain;
+}
+
+/**
+ * The address without its house number. It is what goes into a web search, and
+ * a search for a café does not need to say which door the guest is behind.
+ */
+function addressOf(ancestors: Property[]): string | undefined {
+  return (
+    ancestors.find((a) => a.profile?.address?.publicAddress)?.profile?.address
+      ?.publicAddress ?? undefined
+  );
 }
 
 /** All check-in steps from city -> property -> building -> unit, ordered. */
@@ -276,6 +289,7 @@ export function getUnit(
   return redactDeep<UnitView>({
     unitId: unit.resourceId,
     name: unit.profile?.name,
+    address: addressOf(ancestors),
     description: unit.profile?.description,
     unitType: unit.profile?.unitType,
     floor: unit.profile?.floor,
@@ -317,6 +331,7 @@ export function getUnit(
 
 export interface PropertyView {
   propertyId: string;
+  address?: string;
   city?: string;
   country?: string;
   nearby?: unknown;
@@ -336,6 +351,7 @@ export function getPropertyForUnit(unitId: string): PropertyView | undefined {
 
   return redactDeep<PropertyView>({
     propertyId: node.resourceId,
+    address: addressOf([node]),
     city: node.city,
     country: node.country,
     nearby: node.nearby,

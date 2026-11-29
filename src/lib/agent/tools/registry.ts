@@ -184,7 +184,7 @@ const findBooking: ToolDefinition = {
 const getApartment: ToolDefinition = {
   name: "get_apartment",
   description:
-    "Details of the apartment: type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
+    "Details of the apartment: street, postal code and city, type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -359,7 +359,7 @@ const searchWebTool: ToolDefinition = {
       query: {
         type: "string",
         description:
-          "Specific search query, including appliance model/error code or the apartment's street, postal code and city.",
+          "Specific search query, including appliance model/error code or the address from get_apartment. Never put a guest's name, phone number, booking or any code in it.",
       },
       topic: {
         type: "string",
