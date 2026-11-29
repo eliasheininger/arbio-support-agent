@@ -284,6 +284,31 @@ function emptyState(): AgentState {
 }
 
 /**
+ * Longer than any one tool call can take; the slowest, a web search, gives up
+ * after twelve seconds.
+ */
+const STEP_STALE_MS = 2 * 60_000;
+
+/**
+ * Settle steps whose process died under them.
+ *
+ * A step is written as running before the tool starts, so a restart in
+ * between leaves nobody to finish it, and the panel would spin for ever on
+ * work that stopped long ago.
+ */
+function settleInterruptedSteps(state: AgentState): void {
+  const cutoff = Date.now() - STEP_STALE_MS;
+  for (const step of state.steps) {
+    if (step.status !== "running" || Date.parse(step.startedAt) > cutoff) {
+      continue;
+    }
+    step.status = "error";
+    step.description = "Interrupted before it finished";
+    step.completedAt = step.startedAt;
+  }
+}
+
+/**
  * Fills in anything a stored state is missing.
  *
  * This map lives on `globalThis` so it survives a hot reload — and a deploy of
@@ -305,6 +330,7 @@ function heal(state: AgentState): AgentState {
   state.steps ??= [];
   state.needsAttention ??= false;
   state.mode ??= "auto";
+  settleInterruptedSteps(state);
   return state;
 }
 
@@ -720,8 +746,6 @@ export function recordEvent(
   return entry;
 }
 
-const MAX_STORED_STEPS = 50;
-
 export function startToolStep(
   conversationId: string,
   input: {
@@ -741,10 +765,9 @@ export function startToolStep(
     status: "running",
     startedAt: new Date().toISOString(),
   };
+  // Never trimmed: the transcript is complete, or an operator is left guessing
+  // about exactly the long cases that need explaining.
   state.steps.push(step);
-  if (state.steps.length > MAX_STORED_STEPS) {
-    state.steps.splice(0, state.steps.length - MAX_STORED_STEPS);
-  }
   touch(conversationId);
   return step;
 }

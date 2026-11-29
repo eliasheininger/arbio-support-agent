@@ -22,7 +22,7 @@ import type { Conversation } from "@/lib/conversations/types";
 import { record, summarise } from "./activity";
 import { finishToolStep, markProgress, startToolStep } from "./state";
 import { callModel, geminiModel, openingContents } from "./gemini";
-import { TOOLS_BY_NAME } from "./tools/registry";
+import { describeToolCall, TOOLS_BY_NAME } from "./tools/registry";
 import type { ApprovalProposal, ToolContext, ToolOutcome } from "./tools/types";
 
 /**
@@ -133,6 +133,15 @@ export async function runAgentTurn(
         // Hallucinated tool. Say so rather than failing the turn: the model
         // usually recovers and answers with what it already has.
         note("tool", name, { summary: "unknown tool — told the model so" });
+        const display = describeToolCall(name, args);
+        const unknown = startToolStep(conversation.id, {
+          tool: name,
+          ...display,
+        });
+        finishToolStep(conversation.id, unknown.id, {
+          description: "The agent asked for a tool that does not exist",
+          status: "error",
+        });
         responseParts.push({
           functionResponse: {
             name,
