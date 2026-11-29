@@ -14,23 +14,27 @@ import {
   checkAvailability,
   getReservation,
   earlyCheckInReady,
-  findReservationsByPhone,
   getJobsForUnit,
   getLocksForUnit,
   getPropertyForUnit,
+  getRegisteredPhoneForReservation,
   getUnit,
   listPeople,
   listVendors,
   resolvePerson,
   searchKnowledge,
   searchOpsEmails,
+  verifyReservationByBookingAndName,
 } from "@/lib/arbio/queries";
+import { redactText } from "@/lib/arbio/redact";
+import { getConversationByWaId } from "@/lib/conversations/store";
 import {
   searchWeb,
   tavilyConfigured,
   type SearchTopic,
 } from "@/lib/search/tavily";
 
+import { resolveConversationBookings } from "../booking";
 import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
 import {
   advancePhase,
@@ -38,8 +42,12 @@ import {
   flagForAttention,
   getAgentState,
   getMode,
+  isVerificationLocked,
   PHASE_TITLE_MAX,
+  recordEvent,
   recordHandover,
+  recordVerificationFailure,
+  recordVerifiedBooking,
   suggestClose,
   withdrawApproval,
 } from "../state";
@@ -127,10 +135,11 @@ function authorizedUnitId(
     return { ok: true, unitId: requested };
   }
 
-  if (context.waId) {
-    const allowed = findReservationsByPhone(context.waId).some(
-      (reservation) => reservation.unitId === requested,
-    );
+  if (context.waId || context.conversationId) {
+    const allowed = resolveConversationBookings(
+      context.conversationId,
+      context.waId,
+    ).bookings.some((reservation) => reservation.unitId === requested);
     if (allowed) return { ok: true, unitId: requested };
   }
 
@@ -147,7 +156,7 @@ function authorizedUnitId(
 const findBooking: ToolDefinition = {
   name: "find_booking",
   description:
-    "Find the guest's booking from the WhatsApp number they are writing from. Call this first for almost anything: it tells you who they are, which apartment they are in, and whether they are staying now, arriving later, or already left. Returns more than one booking if the guest has stayed before.",
+    "Find the guest's booking from the WhatsApp number they are writing from (or from a booking already verified in this conversation). Call this first for almost anything: it tells you who they are, which apartment they are in, and whether they are staying now, arriving later, or already left. Returns more than one booking if the guest has stayed before.",
   gate: "auto",
   parameters: { type: "object", properties: {} },
   describe(_args, outcome) {
@@ -173,15 +182,177 @@ const findBooking: ToolDefinition = {
     };
   },
   execute(_args, context) {
-    const matches = findReservationsByPhone(context.waId);
-    return result(
-      matches.length > 0
-        ? { bookings: matches }
-        : {
-            bookings: [],
-            note: "No booking matches this number. Ask the guest for their apartment or address, or the name the booking is under.",
-          },
+    const { bookings, verifiedFromAlternatePhone } =
+      resolveConversationBookings(context.conversationId, context.waId);
+    if (bookings.length > 0) {
+      return result(
+        verifiedFromAlternatePhone
+          ? { bookings, verifiedFromAlternatePhone: true }
+          : { bookings },
+      );
+    }
+    return result({
+      bookings: [],
+      note: "No booking matches this phone number. Ask the guest for their booking number (confirmation code) and full name, then call verify_booking. Do not share apartment or booking details until verified.",
+    });
+  },
+};
+
+const verifyBooking: ToolDefinition = {
+  name: "verify_booking",
+  description:
+    "Verify a guest who is messaging from an unrecognized phone number (for example, a friend's phone or a dead battery) using their booking number and full name. Once verified, binds the booking to this conversation and returns any recent messages from their registered phone's thread so you can pick up where they left off.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      bookingId: {
+        type: "string",
+        description:
+          "The booking / confirmation number the guest gave (Airbnb code, Booking.com number, external ID, or Arbio reservation ID).",
+      },
+      fullName: {
+        type: "string",
+        description: "The guest's full name (first and last name) on the booking.",
+      },
+    },
+    required: ["bookingId", "fullName"],
+  },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    let description: string | undefined;
+    if (out) {
+      if (out.verified === true) {
+        const booking = out.booking as
+          | { guestName?: string; listingName?: string }
+          | undefined;
+        description =
+          [booking?.guestName, booking?.listingName]
+            .filter(Boolean)
+            .join(" · ") || "Verified";
+      } else if (out.locked === true) {
+        description = "Locked after repeated failed attempts";
+      } else {
+        description = "Booking number and full name did not match";
+      }
+    }
+    return {
+      runningTitle: "Verifying guest booking",
+      doneTitle: "Verified guest booking",
+      description,
+    };
+  },
+  async execute(args, context) {
+    if (isVerificationLocked(context.conversationId)) {
+      return result({
+        verified: false,
+        locked: true,
+        error:
+          "Too many failed verification attempts in this conversation. Escalate to a human colleague so they can verify the guest manually.",
+      });
+    }
+
+    const bookingId = asString(args.bookingId);
+    const fullName = asString(args.fullName);
+    if (!bookingId || !fullName) {
+      return result({
+        verified: false,
+        error:
+          "Both bookingId and fullName are required to verify a booking from an unrecognized number.",
+      });
+    }
+
+    const match = verifyReservationByBookingAndName(bookingId, fullName);
+    if (!match) {
+      const failure = recordVerificationFailure(context.conversationId);
+      if (failure.locked) {
+        flagForAttention(
+          context.conversationId,
+          "Repeated failed booking verification attempts",
+        );
+        return result({
+          verified: false,
+          locked: true,
+          remainingAttempts: 0,
+          error:
+            "Booking number and full name did not match. Verification is now locked after too many attempts — escalate to a human colleague.",
+        });
+      }
+      return result({
+        verified: false,
+        remainingAttempts: failure.remaining,
+        note: "Booking number and full name did not match any reservation. Ask the guest to double-check both and try again.",
+      });
+    }
+
+    recordVerifiedBooking(context.conversationId, {
+      reservationId: match.reservationId,
+      unitId: match.unitId,
+    });
+    // Bind immediately so subsequent tool calls in the same turn can inspect
+    // the guest's apartment without waiting for a second message.
+    context.reservationId = match.reservationId;
+    context.unitId = match.unitId;
+
+    recordEvent(context.conversationId, {
+      type: "note",
+      summary: `Verified booking ${match.reservationId}${match.guestName ? ` (${match.guestName})` : ""} from an unrecognized phone number`,
+      source: "System",
+    });
+
+    // If the guest already had an active conversation from their registered
+    // phone, surface a compact redacted summary so they can pick up seamlessly.
+    let priorConversation:
+      | {
+          currentStage?: string;
+          openApprovals: string[];
+          activeActions: string[];
+          recentMessages: { author: string; text: string }[];
+        }
+      | undefined;
+
+    const registeredPhone = getRegisteredPhoneForReservation(
+      match.reservationId,
     );
+    if (registeredPhone && registeredPhone !== context.waId) {
+      const prior = await getConversationByWaId(registeredPhone);
+      if (prior && prior.id !== context.conversationId) {
+        const priorState = getAgentState(prior.id);
+        const recentMessages = prior.messages
+          .filter((m) => m.text && m.text.trim().length > 0)
+          .slice(-8)
+          .map((m) => ({
+            author: m.direction === "inbound" ? "guest" : m.author,
+            text: redactText(m.text ?? "", { contacts: true }).slice(0, 400),
+          }));
+        const openPhase = priorState.phases.find((p) => p.status === "open");
+        const openApprovals = priorState.approvals
+          .filter((a) => a.status === "pending")
+          .map((a) => a.title);
+        const activeActions = priorState.actions
+          .filter((a) => a.status === "in_progress")
+          .map((a) => a.guestLine ?? a.label);
+
+        if (
+          recentMessages.length > 0 ||
+          openApprovals.length > 0 ||
+          activeActions.length > 0
+        ) {
+          priorConversation = {
+            currentStage: openPhase?.title,
+            openApprovals,
+            activeActions,
+            recentMessages,
+          };
+        }
+      }
+    }
+
+    return result({
+      verified: true,
+      booking: match,
+      ...(priorConversation ? { priorConversation } : {}),
+    });
   },
 };
 
@@ -1277,8 +1448,12 @@ const requestAccessCode: ToolDefinition = {
       description: label,
     };
   },
-  execute(args) {
+  execute(args, context) {
     const what = asString(args.what, "door_code").replace(/_/g, " ");
+    const fromOtherPhone = resolveConversationBookings(
+      context.conversationId,
+      context.waId,
+    ).verifiedFromAlternatePhone;
     return {
       kind: "needs_approval",
       proposal: {
@@ -1289,10 +1464,28 @@ const requestAccessCode: ToolDefinition = {
         urgent: args.urgent === true,
         facts: [
           { label: "Requested", value: what },
-          {
-            label: "Identity checked",
-            value: "No — approve only if you are satisfied who this is",
-          },
+          // A guest verified from another phone gets the code sent to that
+          // phone, not the one on the booking. The operator has to know that
+          // before saying yes: the check proves someone knows the booking
+          // number and the name, which is less than holding the phone.
+          ...(fromOtherPhone
+            ? [
+                {
+                  label: "Writing from",
+                  value: "A number not on the booking",
+                },
+                {
+                  label: "Identity checked",
+                  value:
+                    "Booking number and full name only — approve only if you are satisfied who this is",
+                },
+              ]
+            : [
+                {
+                  label: "Identity checked",
+                  value: "No — approve only if you are satisfied who this is",
+                },
+              ]),
         ],
       },
     };
@@ -1518,6 +1711,7 @@ const contactOwner: ToolDefinition = {
 
 export const TOOLS: ToolDefinition[] = [
   findBooking,
+  verifyBooking,
   openPlaybook,
   getApartment,
   getBuilding,

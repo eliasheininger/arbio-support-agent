@@ -256,9 +256,20 @@ export interface StoredPhase {
   kind?: "closed" | "reopened";
 }
 
+export interface VerifiedBooking {
+  reservationId: string;
+  unitId: string;
+  verifiedAt: string;
+  method: "booking_id_and_name";
+}
+
 export interface AgentState {
   /** Short case title for the sidebar, set once the issue is clear. */
   title?: string;
+  /** Set when a guest on an unrecognized phone verified via booking number + full name. */
+  verifiedBooking?: VerifiedBooking;
+  /** Failed verification attempts in this conversation, for brute-force lockout. */
+  verificationFailures?: number;
   approvals: StoredApproval[];
   actions: StoredAction[];
   /** Who answers the guest. Defaults to the agent. */
@@ -1442,6 +1453,55 @@ export async function deleteAgentState(conversationId: string): Promise<void> {
   dirty.delete(conversationId);
   store().byConversation.delete(conversationId);
   await deleteCaseState(conversationId);
+}
+
+/* Booking verification (alternate phone numbers) -------------------------- */
+
+/** Maximum failed booking-verification attempts before locking out in code. */
+export const MAX_VERIFICATION_ATTEMPTS = 3;
+
+export function getVerifiedBooking(
+  conversationId: string,
+): VerifiedBooking | undefined {
+  return getAgentState(conversationId).verifiedBooking;
+}
+
+export function isVerificationLocked(conversationId: string): boolean {
+  return (
+    (getAgentState(conversationId).verificationFailures ?? 0) >=
+    MAX_VERIFICATION_ATTEMPTS
+  );
+}
+
+export function recordVerifiedBooking(
+  conversationId: string,
+  input: { reservationId: string; unitId: string },
+): VerifiedBooking {
+  const state = stateFor(conversationId);
+  const verified: VerifiedBooking = {
+    reservationId: input.reservationId,
+    unitId: input.unitId,
+    verifiedAt: new Date().toISOString(),
+    method: "booking_id_and_name",
+  };
+  state.verifiedBooking = verified;
+  state.verificationFailures = 0;
+  touch(conversationId);
+  return verified;
+}
+
+export function recordVerificationFailure(conversationId: string): {
+  attempts: number;
+  remaining: number;
+  locked: boolean;
+} {
+  const state = stateFor(conversationId);
+  const attempts = (state.verificationFailures ?? 0) + 1;
+  state.verificationFailures = attempts;
+  const remaining = Math.max(0, MAX_VERIFICATION_ATTEMPTS - attempts);
+  const locked = attempts >= MAX_VERIFICATION_ATTEMPTS;
+  touch(conversationId);
+  return { attempts, remaining, locked };
 }
 
 /** Set the sidebar title once the conversation has enough context. */

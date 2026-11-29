@@ -10,6 +10,7 @@
 
 import type { NextRequest } from "next/server";
 
+import { resolveConversationBooking } from "@/lib/agent/booking";
 import {
   completeAction,
   decideApproval,
@@ -18,7 +19,6 @@ import {
   handActionToPerson,
 } from "@/lib/agent/state";
 import { resolveAccessRelease } from "@/lib/arbio/access-release";
-import { findReservationsByPhone } from "@/lib/arbio/queries";
 import { getConversation } from "@/lib/conversations/store";
 import { sendText } from "@/lib/whatsapp";
 
@@ -101,7 +101,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { action, approval } = outcome;
     const release = resolveAccessRelease(
       approval.subject,
-      conversation && findReservationsByPhone(conversation.waId)[0],
+      conversation &&
+        resolveConversationBooking(conversation.id, conversation.waId),
     );
 
     if (!conversation) {

@@ -147,6 +147,7 @@ describe("READING_TOOLS against the registry", () => {
     // The registry's "Acting — auto" section, and the progress tool. A new
     // auto tool fails here until someone says whether it is a read.
     const actingAuto = new Set([
+      "verify_booking",
       "raise_job",
       "withdraw_request",
       "escalate_to_human",
