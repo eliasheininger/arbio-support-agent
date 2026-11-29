@@ -21,3 +21,4 @@ to a page.
 - [0005 — Gemini as the LLM provider](0005-gemini-as-the-llm-provider.md)
 - [0006 — Gradium for voice messages](0006-gradium-for-voice-messages.md)
 - [0007 — Vonage as a second WhatsApp provider](0007-vonage-as-a-second-whatsapp-provider.md)
+- [0008 — Tavily for live web search](0008-tavily-for-web-search.md)
