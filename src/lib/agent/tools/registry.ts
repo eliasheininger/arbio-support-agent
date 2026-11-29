@@ -11,6 +11,7 @@
 
 import { snapshotNow } from "@/lib/arbio/data";
 import {
+  checkAvailability,
   earlyCheckInReady,
   findPeople,
   findReservationsByPhone,
@@ -20,6 +21,7 @@ import {
   getPropertyForUnit,
   getUnit,
   searchKnowledge,
+  searchOpsEmails,
 } from "@/lib/arbio/queries";
 import {
   searchWeb,
@@ -534,6 +536,156 @@ const findTeam: ToolDefinition = {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
     return result({ people: findPeople(query) });
+  },
+};
+
+const checkAvailabilityTool: ToolDefinition = {
+  name: "check_availability",
+  description:
+    "Check whether the guest's current apartment is free for a date range (for stay extensions) and list available replacement apartments in the same building, property, or city (for apartment moves, ordered per HOW_WE_WORK.md §10). Call this before proposing change_booking (extend_stay) or offer_move so the operator gets concrete, verified options. A flat marked needsCheck has a repair or defect on file: say so in the proposal and prefer another. Finding a free flat is research only — never promise a specific apartment to the guest before a human approves.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      fromDate: {
+        type: "string",
+        description: "Start date (check-in / extension start) in YYYY-MM-DD.",
+      },
+      toDate: {
+        type: "string",
+        description: "End date (check-out) in YYYY-MM-DD.",
+      },
+      guests: {
+        type: "number",
+        description: "Number of guests to accommodate (defaults to current booking).",
+      },
+      pets: {
+        type: "number",
+        description: "Number of pets to accommodate (defaults to current booking).",
+      },
+      includeAlternatives: {
+        type: "boolean",
+        description: "Include available replacement units in the same city (default true).",
+      },
+    },
+    required: ["fromDate", "toDate"],
+  },
+  describe(args, outcome) {
+    const fromDate = asString(args.fromDate);
+    const toDate = asString(args.toDate);
+    const range = fromDate && toDate ? `${fromDate} – ${toDate}` : undefined;
+    const out = outputRecord(outcome);
+    let description = range;
+    if (out) {
+      if (typeof out.error === "string") {
+        description = out.error;
+      } else {
+        const current = out.currentUnit as { available?: boolean } | undefined;
+        const alternatives = Array.isArray(out.alternatives)
+          ? out.alternatives
+          : [];
+        const parts: string[] = [];
+        if (current) {
+          parts.push(current.available ? "Current flat free" : "Current flat booked");
+        }
+        parts.push(
+          alternatives.length > 0
+            ? plural(alternatives.length, "alternative")
+            : "no alternatives",
+        );
+        description = parts.join(" · ");
+      }
+    }
+    return {
+      runningTitle: "Checking apartment availability",
+      doneTitle: "Checked apartment availability",
+      description,
+    };
+  },
+  execute(args, context) {
+    const fromDate = asString(args.fromDate);
+    const toDate = asString(args.toDate);
+    if (!fromDate || !toDate) {
+      return result({ error: "fromDate and toDate are required (YYYY-MM-DD)." });
+    }
+    if (!context.unitId) {
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    }
+    const guests = asNumber(args.guests);
+    const pets = asNumber(args.pets);
+    const includeAlternatives =
+      typeof args.includeAlternatives === "boolean"
+        ? args.includeAlternatives
+        : true;
+
+    const outcome = checkAvailability({
+      fromDate,
+      toDate,
+      currentUnitId: context.unitId,
+      currentReservationId: context.reservationId,
+      guests,
+      pets,
+      includeAlternatives,
+    });
+    if (!outcome.ok) return result({ error: outcome.error });
+    return result(outcome.data);
+  },
+};
+
+const searchOpsEmailsTool: ToolDefinition = {
+  name: "search_ops_emails",
+  description:
+    "Notices from the building management about the guest's own house, e.g. heating maintenance, a water shut-off or a door code that is about to change. They often arrive by email before they reach any other system, so check here when something affects more than one flat. Access codes are removed: you can say that a code changes, and ask for it with request_access_code.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description:
+          "Optional keywords, e.g. 'Heizung' or 'Türcode'. Omit for every notice about the guest's house.",
+      },
+    },
+  },
+  describe(args, outcome) {
+    const query = asString(args.query);
+    const out = outputRecord(outcome);
+    const hits = Array.isArray(out?.emails) ? out.emails : undefined;
+    let description = query ? `"${query}"` : undefined;
+    if (typeof out?.error === "string") {
+      description = out.error;
+    } else if (hits) {
+      const count =
+        hits.length > 0 ? plural(hits.length, "notice") : "no notices";
+      description = query ? `"${query}" · ${count}` : count;
+    }
+    return {
+      runningTitle: "Checking building notices",
+      doneTitle: "Checked building notices",
+      description,
+    };
+  },
+  execute(args, context) {
+    if (!context.unitId) {
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    }
+    const query = asString(args.query);
+    const matches = searchOpsEmails(query || undefined, {
+      unitId: context.unitId,
+      limit: 5,
+    });
+    return result(
+      matches.length > 0
+        ? { emails: matches }
+        : {
+            emails: [],
+            note: "No notice about this house.",
+          },
+    );
   },
 };
 
@@ -1137,7 +1289,9 @@ export const TOOLS: ToolDefinition[] = [
   getApartment,
   getBuilding,
   searchKnowledgeBase,
+  searchOpsEmailsTool,
   searchWebTool,
+  checkAvailabilityTool,
   getScheduledWork,
   getLockStatus,
   findTeam,

@@ -25,6 +25,7 @@ import {
   type Reservation,
   type SmartLockDevice,
   type Unit,
+  emails,
   jobs,
   knowledge,
   people,
@@ -767,4 +768,354 @@ export function getPersonContact(
   const person = matchPeople(query, 1)[0];
   const contacts = (person?.contacts ?? []) as RawContact[];
   return contacts.find((contact) => contact.type === channel)?.value;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Availability & replacement units                                           */
+/* -------------------------------------------------------------------------- */
+
+const INACTIVE_RESERVATION_STATES = new Set([
+  "cancelled",
+  "expired",
+  "no_show",
+]);
+
+/** A date that exists, not just one that is spelled like a date. */
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+const DEFECT =
+  /mou?ld|schimmel|\bleak|bed ?bugs?|wanzen|defe[ck]t|out of order|technician needed/i;
+
+/**
+ * Whether something on file speaks against putting a guest in this flat.
+ *
+ * Only a yes or no. What it is belongs to another guest's flat, so it goes to
+ * the person deciding and not into this conversation.
+ */
+function hasKnownDefect(unit: Unit): boolean {
+  const notes = (unit.operationalInfo as { notes?: string } | null)?.notes;
+  return (
+    DEFECT.test(notes ?? "") ||
+    (unit.equipmentAndAmenities ?? []).some(
+      (item) =>
+        !item.suppressed &&
+        ["out_of_order", "maintenance", "to_be_replaced"].includes(
+          item.status ?? "",
+        ),
+    ) ||
+    jobs().some(
+      (job) =>
+        job.unitResourceId === unit.resourceId &&
+        job.department === "maintenance" &&
+        job.status?.toLowerCase() !== "finished",
+    )
+  );
+}
+
+export interface AvailabilityCandidate {
+  unitId: string;
+  name?: string;
+  unitType?: string;
+  floor?: number;
+  areaSqm?: number;
+  maxOccupancy?: number;
+  maxPetsAllowed?: number;
+  locationInBuilding?: string;
+  city?: string;
+  relation: "same_building" | "same_property" | "same_city" | "other_city";
+  /** A repair or defect is on file: not to be offered before it is checked. */
+  needsCheck?: true;
+}
+
+export interface AvailabilityResult {
+  fromDate: string;
+  toDate: string;
+  currentUnit?: {
+    unitId: string;
+    name?: string;
+    available: boolean;
+    /** Number of overlapping active reservations (no guest PII). */
+    overlappingBookings: number;
+  };
+  /** Available replacement units, ordered by HOW_WE_WORK.md §10 preference. */
+  alternatives: AvailabilityCandidate[];
+}
+
+function unitAncestryIds(unit: Unit): {
+  buildingId?: string;
+  propertyId?: string;
+  cityId?: string;
+  cityName?: string;
+} {
+  const chain = ancestorsForUnit(unit);
+  const building = chain.find((a) => a.layer === "building");
+  const property = chain.find((a) => a.layer === "property");
+  const city = chain.find((a) => a.layer === "city");
+  return {
+    buildingId: building?.resourceId ?? unit.parent,
+    propertyId: property?.resourceId,
+    cityId: city?.resourceId,
+    cityName: city?.city ?? property?.city ?? property?.profile?.address?.city,
+  };
+}
+
+function overlapsRange(
+  reservation: Reservation,
+  fromDate: string,
+  toDate: string,
+): boolean {
+  if (
+    reservation.lifecycleState &&
+    INACTIVE_RESERVATION_STATES.has(reservation.lifecycleState)
+  ) {
+    return false;
+  }
+  const arrival = reservation.arrivalDate;
+  const departure = reservation.departureDate;
+  if (!arrival || !departure) return false;
+  // Standard hotel/rental half-open interval [arrival, departure): a guest
+  // checking out on `fromDate` does not block a guest arriving on `fromDate`.
+  return arrival < toDate && departure > fromDate;
+}
+
+/**
+ * Checks whether the guest's current apartment is free for a date range and
+ * finds available replacement apartments ranked by proximity (same building ->
+ * same property -> same city, per HOW_WE_WORK.md §10).
+ *
+ * Returns zero PII from other reservations and zero secrets from other units.
+ */
+export function checkAvailability(options: {
+  fromDate: string;
+  toDate: string;
+  currentUnitId?: string;
+  currentReservationId?: string;
+  guests?: number;
+  pets?: number;
+  includeAlternatives?: boolean;
+}): { ok: true; data: AvailabilityResult } | { ok: false; error: string } {
+  const { fromDate, toDate, currentUnitId, currentReservationId } = options;
+  if (!isCalendarDate(fromDate) || !isCalendarDate(toDate)) {
+    return {
+      ok: false,
+      error: "fromDate and toDate must be real dates in YYYY-MM-DD format.",
+    };
+  }
+  if (toDate <= snapshotNow().toISOString().slice(0, 10)) {
+    return { ok: false, error: "Those dates are in the past." };
+  }
+  if (fromDate >= toDate) {
+    return { ok: false, error: "toDate must be after fromDate." };
+  }
+
+  const activeReservations = reservations().filter(
+    (r) =>
+      r.resourceId !== currentReservationId &&
+      overlapsRange(r, fromDate, toDate),
+  );
+  const conflictsByUnit = new Map<string, number>();
+  for (const r of activeReservations) {
+    conflictsByUnit.set(
+      r.unitResourceId,
+      (conflictsByUnit.get(r.unitResourceId) ?? 0) + 1,
+    );
+  }
+
+  const allUnits = units();
+  const currentUnit = currentUnitId
+    ? allUnits.find((u) => u.resourceId === currentUnitId)
+    : undefined;
+  const currentAncestry = currentUnit
+    ? unitAncestryIds(currentUnit)
+    : undefined;
+
+  const currentReservation = currentReservationId
+    ? reservations().find((r) => r.resourceId === currentReservationId)
+    : undefined;
+  const requiredGuests =
+    options.guests ??
+    currentReservation?.guest?.composition?.numberOfGuests ??
+    1;
+  const requiredPets =
+    options.pets ?? currentReservation?.guest?.composition?.pets ?? 0;
+
+  const currentUnitStatus = currentUnit
+    ? {
+        unitId: currentUnit.resourceId,
+        name: currentUnit.profile?.name,
+        available: (conflictsByUnit.get(currentUnit.resourceId) ?? 0) === 0,
+        overlappingBookings: conflictsByUnit.get(currentUnit.resourceId) ?? 0,
+      }
+    : undefined;
+
+  const relationRank: Record<AvailabilityCandidate["relation"], number> = {
+    same_building: 0,
+    same_property: 1,
+    same_city: 2,
+    other_city: 3,
+  };
+
+  let alternatives: AvailabilityCandidate[] = [];
+  if (options.includeAlternatives !== false) {
+    alternatives = allUnits
+      .filter((unit) => {
+        if (currentUnit && unit.resourceId === currentUnit.resourceId) {
+          return false;
+        }
+        if ((conflictsByUnit.get(unit.resourceId) ?? 0) > 0) return false;
+        if (
+          typeof unit.maxOccupancy === "number" &&
+          unit.maxOccupancy < requiredGuests
+        ) {
+          return false;
+        }
+        if (requiredPets > 0 && (unit.maxPetsAllowed ?? 0) < requiredPets) {
+          return false;
+        }
+        if (currentAncestry?.cityId) {
+          const candAncestry = unitAncestryIds(unit);
+          if (candAncestry.cityId !== currentAncestry.cityId) return false;
+        }
+        return true;
+      })
+      .map((unit): AvailabilityCandidate => {
+        const cand = unitAncestryIds(unit);
+        let relation: AvailabilityCandidate["relation"] = "other_city";
+        if (
+          currentAncestry?.buildingId &&
+          cand.buildingId === currentAncestry.buildingId
+        ) {
+          relation = "same_building";
+        } else if (
+          currentAncestry?.propertyId &&
+          cand.propertyId === currentAncestry.propertyId
+        ) {
+          relation = "same_property";
+        } else if (
+          currentAncestry?.cityId &&
+          cand.cityId === currentAncestry.cityId
+        ) {
+          relation = "same_city";
+        }
+        return {
+          unitId: unit.resourceId,
+          name: unit.profile?.name,
+          unitType: unit.profile?.unitType,
+          floor: unit.profile?.floor,
+          areaSqm: unit.profile?.area,
+          maxOccupancy: unit.maxOccupancy,
+          maxPetsAllowed: unit.maxPetsAllowed,
+          locationInBuilding: unit.profile?.locationInBuilding,
+          city: cand.cityName,
+          relation,
+          ...(hasKnownDefect(unit) ? { needsCheck: true as const } : {}),
+        };
+      })
+      .sort((a, b) => {
+        const byCheck = Number(a.needsCheck ?? 0) - Number(b.needsCheck ?? 0);
+        if (byCheck !== 0) return byCheck;
+        const byRelation = relationRank[a.relation] - relationRank[b.relation];
+        if (byRelation !== 0) return byRelation;
+        const aSameType =
+          currentUnit?.profile?.unitType &&
+          a.unitType === currentUnit.profile.unitType
+            ? 0
+            : 1;
+        const bSameType =
+          currentUnit?.profile?.unitType &&
+          b.unitType === currentUnit.profile.unitType
+            ? 0
+            : 1;
+        return aSameType - bSameType || (a.name ?? "").localeCompare(b.name ?? "");
+      });
+  }
+
+  return {
+    ok: true,
+    data: {
+      fromDate,
+      toDate,
+      ...(currentUnitStatus ? { currentUnit: currentUnitStatus } : {}),
+      alternatives,
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Ops mailbox: house notices only                                            */
+/* -------------------------------------------------------------------------- */
+
+export interface OpsEmailView {
+  receivedAt?: string;
+  subject?: string;
+  /** Codes, passwords, email addresses and phone numbers removed. */
+  body?: string;
+}
+
+/** What a house notice is about. */
+const NOTICE =
+  /wartung|heizung|wasser|strom|\bgas\b|aufzug|\blift\b|t(?:ü|ue)r|\bcode\b|bauarbeiten|rauchmelder|abschalt|sperrung|ausfall|maintenance|heating|water|power|elevator|\bdoor|outage/i;
+
+/** Arbio's own business, whatever else the mail mentions. */
+const INTERNAL =
+  /angebot|rechnung|invoice|quote|\boffer|provision|commission|beschwerde|complaint|polizei|police|stellungnahme|abmahnung|k(?:ü|ue)ndigung|vertrag|contract|erstattung|refund|bewertung|review|€|\beur\b/i;
+
+/** About one flat rather than the house. */
+const ONE_FLAT =
+  /\b(?:top|wohnung|whg|apartment|apt|flat)\.?\s*(?:nr\.?\s*)?\d|\b\d\.\s?(?:og|stock)\b/i;
+
+const plainStreet = (text: string) =>
+  text.toLowerCase().replace(/stra(?:ß|ss)e|str\./g, "str");
+
+/**
+ * Notices in the ops mailbox about the house a guest is staying in.
+ *
+ * The mailbox is Arbio's: owners, quotes, invoices, complaints about other
+ * guests. The tool that reads it runs without asking anyone, for whoever is
+ * writing, so this is an allow-list. A mail comes through when it names the
+ * guest's own street, reads like a house notice, and is neither Arbio's
+ * business nor about one flat. Anything unclear stays with the operators.
+ */
+export function searchOpsEmails(
+  query?: string,
+  options: { unitId?: string; limit?: number } = {},
+): OpsEmailView[] {
+  const unit = units().find((u) => u.resourceId === options.unitId);
+  if (!unit) return [];
+  const street = ancestorsForUnit(unit)
+    .map((ancestor) => ancestor.profile?.address?.street)
+    .find(Boolean);
+  if (!street) return [];
+
+  const terms = (query ?? "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((term) => term.length > 2);
+
+  return emails()
+    .filter((email) => {
+      const text = `${email.subject ?? ""}\n${email.body ?? ""}`;
+      const lower = text.toLowerCase();
+      return (
+        plainStreet(text).includes(plainStreet(street)) &&
+        NOTICE.test(text) &&
+        !INTERNAL.test(text) &&
+        !ONE_FLAT.test(text) &&
+        (terms.length === 0 || terms.some((term) => lower.includes(term)))
+      );
+    })
+    .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))
+    .slice(0, options.limit ?? 5)
+    .map((email) => ({
+      receivedAt: email.receivedAt,
+      subject: email.subject && redactText(email.subject, { contacts: true }),
+      body: email.body && redactText(email.body, { contacts: true }),
+    }));
 }

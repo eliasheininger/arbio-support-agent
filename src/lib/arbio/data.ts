@@ -43,7 +43,13 @@ export interface Property {
   city?: string;
   country?: string;
   profile?: {
-    address?: { publicAddress?: string | null } | null;
+    name?: string;
+    address?: {
+      city?: string;
+      street?: string;
+      fullAddress?: string;
+      publicAddress?: string | null;
+    } | null;
   } | null;
   nearby?: unknown;
   houseRules?: unknown;
@@ -224,6 +230,22 @@ export interface Person {
   status?: string;
 }
 
+export interface OpsEmail {
+  id: string;
+  receivedAt?: string;
+  from?: {
+    name?: string;
+    email?: string;
+  };
+  to?: string[];
+  cc?: string[];
+  subject?: string;
+  body?: string;
+  attachments?: string[];
+  read?: boolean;
+  mailbox?: string;
+}
+
 /* -------------------------------------------------------------------------- */
 
 export const meta = (): Meta => load<Meta>("_meta");
@@ -253,6 +275,7 @@ export const guideMessages = (reservationId: string): string[] =>
 
 export const jobs = (): Job[] => load<Job[]>("cleaning_and_repairs");
 export const people = (): Person[] => load<Person[]>("people");
+export const emails = (): OpsEmail[] => load<OpsEmail[]>("emails");
 
 export const smartLocks = (): {
   devices: SmartLockDevice[];

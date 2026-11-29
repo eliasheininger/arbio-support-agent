@@ -50,13 +50,15 @@ See [`whatsapp-integration.md`](whatsapp-integration.md).
 ### 2. Agent runtime (`src/lib/agent/`)
 
 Given a conversation, the agent decides what to say and which tools to call.
-Tools are the only way it touches the world: looking up a booking, creating a
-ticket, requesting a vendor. Every tool declares whether it is **auto** or
-**gated**.
+Tools are the only way it touches the world: looking up a booking, loading an
+Arbio playbook, checking apartment/building inheritance, searching `aiEligible`
+knowledge, reading building notices from the ops mailbox, checking apartment availability,
+searching the web via Tavily, raising a job, or proposing a gated action.
+Every tool declares whether it is **auto** or **approval** (gated).
 
-Partly built: Gemini writes the replies from a versioned system prompt
-(`prompt.ts`, `gemini.ts`), with a canned acknowledgement when the model is
-unavailable. No tools yet.
+Built on Gemini (`gemini.ts`, `prompt.ts`, `run.ts`, `tools/registry.ts`) with
+multimodal photo inspection and Gradium voice-note transcription, falling back
+to a safe canned acknowledgement when the model is unavailable.
 
 See [`agent-design.md`](agent-design.md).
 
@@ -102,8 +104,11 @@ Server-rendered operator UI:
 
 ## Open questions
 
-Tracked as decision records in [`decisions/`](decisions) — auth is still
-open. Decided so far: the WhatsApp provider, Meta's Cloud API (see
-[`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
-the database, Supabase (see [`0004`](decisions/0004-supabase-postgres.md)),
-and the LLM provider, Gemini (see [`0005`](decisions/0005-gemini-as-the-llm-provider.md)).
+Tracked as decision records in [`decisions/`](decisions): Meta Cloud API
+([`0003`](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md)),
+Supabase Postgres ([`0004`](decisions/0004-supabase-postgres.md)), Gemini
+([`0005`](decisions/0005-gemini-as-the-llm-provider.md)), Gradium voice ASR
+([`0006`](decisions/0006-gradium-for-voice-messages.md)), Vonage Messages API
+([`0007`](decisions/0007-vonage-as-a-second-whatsapp-provider.md)), and Tavily
+web search ([`0008`](decisions/0008-tavily-for-web-search.md)). Operator
+authentication is implemented in `src/proxy.ts` (fail-closed in production).
