@@ -297,6 +297,12 @@ export async function maybeTitleConversation(
       return { status: "rejected", reason: "title did not pass validation" };
     }
 
+    // The model call takes seconds. If an operator deleted the chat in the
+    // meantime, writing the title would bring its case state back.
+    if (!(await getConversation(conversationId))) {
+      return { status: "skipped", reason: "conversation was deleted" };
+    }
+
     setConversationTitle(conversationId, title);
     await flushState();
     return { status: "titled", title };
