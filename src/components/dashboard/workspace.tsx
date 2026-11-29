@@ -25,6 +25,7 @@ import {
 import { ChatPanel } from "@/components/dashboard/chat-panel";
 import { ContextPanel } from "@/components/dashboard/context-panel";
 import { ConversationNav } from "@/components/dashboard/conversation-nav";
+import { PlaybookSuggestions } from "@/components/dashboard/playbook-suggestions";
 import type {
   ActiveAction,
   ApprovalRequest,
@@ -362,6 +363,26 @@ export function Workspace({
   }, []);
 
   /**
+   * Cancel an approved action that is no longer needed (e.g. problem resolved
+   * itself). Kept internal by default so the operator decides what to tell
+   * the guest.
+   */
+  const cancelAction = useCallback((actionId: string, reason: string) => {
+    void fetch("/api/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        actionId,
+        update: reason,
+        status: "cancelled",
+        notifyGuest: false,
+      }),
+    }).catch((cause) => {
+      console.error("[dashboard] cancelling the action failed", cause);
+    });
+  }, []);
+
+  /**
    * Tell the server about a case-level move: who answers it, or that it is
    * over.
    *
@@ -563,14 +584,19 @@ export function Workspace({
       {navOpen && (
         <>
           <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
-            <ConversationNav
-              conversations={merged}
-              selectedId={selected.id}
-              onSelect={setSelectedId}
-              onCloseTicket={closeTicket}
-              onReopenTicket={reopenTicket}
-              onModeChange={changeMode}
-            />
+            <div className="flex h-full flex-col">
+              <div className="min-h-0 flex-1">
+                <ConversationNav
+                  conversations={merged}
+                  selectedId={selected.id}
+                  onSelect={setSelectedId}
+                  onCloseTicket={closeTicket}
+                  onReopenTicket={reopenTicket}
+                  onModeChange={changeMode}
+                />
+              </div>
+              <PlaybookSuggestions />
+            </div>
           </ResizablePanel>
           <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
         </>
@@ -624,6 +650,7 @@ export function Workspace({
               conversation={selected}
               onCompleteAction={completeAction}
               onTakeOverAction={takeOverAction}
+              onCancelAction={cancelAction}
             />
           </ResizablePanel>
         </>

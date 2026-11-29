@@ -14,8 +14,9 @@
  * comes back.
  */
 
-import type { NextRequest } from "next/server";
+import { after, type NextRequest } from "next/server";
 
+import { maybeLearnPlaybook } from "@/lib/agent/learner";
 import {
   acknowledgeHandover,
   closeCase,
@@ -80,6 +81,9 @@ export async function POST(request: NextRequest): Promise<Response> {
         { status: 409 },
       );
     }
+    // Drafts a playbook for review if this case had no written process. After
+    // the response, because it is a model call nobody is waiting for.
+    after(() => maybeLearnPlaybook(conversationId));
   }
 
   if (body.reopen === true) {

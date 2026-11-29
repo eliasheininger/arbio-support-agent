@@ -57,6 +57,8 @@ export interface ApprovalProposal {
   channel?: "phone" | "email";
   /** The table on the card. Cost, timing, who, where. */
   facts: { label: string; value: string }[];
+  /** For `cancel_job`: the already-approved action this cancellation replaces. */
+  targetActionId?: string;
 }
 
 export type ToolOutcome =

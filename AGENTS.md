@@ -26,3 +26,5 @@ Two rules matter more than the rest:
    and handover. An operator should never have to guess why the agent acted.
 
 Secrets go in `.env.local`; add new variables to `.env.example`.
+
+When starting the dev server (`npm run dev`), run it with network access enabled (outside the command sandbox / `BypassSandbox: true`), since the app connects to remote Supabase, Gemini, and Vonage APIs.

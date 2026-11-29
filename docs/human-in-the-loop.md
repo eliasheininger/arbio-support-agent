@@ -88,6 +88,17 @@ answering the guest, and ending their case under them is consequential. The
 agent's judgement is still recorded — it is what raises the "Is this
 conversation done?" card above the composer — but an operator answers it.
 
+## Learned playbooks
+
+A playbook the agent drafts from a finished case is gated like an action. It
+becomes an instruction for every later guest, and the case it comes from was
+partly written by one. The operator sees the proposed text, what it replaces,
+the operator messages and decisions it is based on, and warnings about anything
+that reads like a promise, a payment, a code or a skipped approval.
+
+A decision is recorded on the cases the draft came from, and the draft keeps
+the text it replaced.
+
 ## Audit
 
 Every decision records who made it and when. The transcript of a conversation

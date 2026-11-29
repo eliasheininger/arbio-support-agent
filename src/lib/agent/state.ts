@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 
 import { loadAllCaseState, saveCaseState } from "./state-store";
 
-export type ApprovalStatus = "pending" | "approved" | "declined";
+export type ApprovalStatus = "pending" | "approved" | "declined" | "withdrawn";
 
 export interface ApprovalFact {
   label: string;
@@ -37,12 +37,32 @@ export interface StoredApproval {
   party?: { name: string; detail?: string; contact?: string };
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  /** For `cancel_job`: the approved action being cancelled. */
+  targetActionId?: string;
   status: ApprovalStatus;
   createdAt: string;
   decidedAt?: string;
+  withdrawnReason?: string;
 }
 
-export type ActionStatus = "in_progress" | "done" | "failed";
+export type ActionStatus = "in_progress" | "done" | "failed" | "cancelled";
+
+export type RaisedJobStatus = "open" | "cancelled";
+
+/** An internal maintenance or housekeeping job logged via `raise_job`. */
+export interface RaisedJob {
+  id: string;
+  department: "maintenance" | "housekeeping";
+  summary: string;
+  priority: "urgent" | "high" | "medium" | "low";
+  details?: string;
+  unitId: string | null;
+  reservationId: string | null;
+  status: RaisedJobStatus;
+  createdAt: string;
+  cancelledAt?: string;
+  cancelReason?: string;
+}
 
 /**
  * Who is actually doing the work.
@@ -121,6 +141,8 @@ export interface StoredAction {
    */
   guestLine?: string;
   update?: string;
+  /** For `cancel_job`: the approved action this cancellation replaces. */
+  targetActionId?: string;
   status: ActionStatus;
   startedAt: string;
   completedAt?: string;
@@ -180,6 +202,8 @@ export interface StoredToolStep {
 export interface AgentState {
   approvals: StoredApproval[];
   actions: StoredAction[];
+  /** Internal maintenance/housekeeping jobs logged via `raise_job`. */
+  jobs?: RaisedJob[];
   /** Who answers the guest. Defaults to the agent. */
   mode: ConversationMode;
   /** Set when the agent wanted to close but manual mode held it back. */
@@ -196,6 +220,21 @@ export interface AgentState {
   progress: CaseProgress;
   /** Ordered log of tool calls made by the agent on this case. */
   steps: StoredToolStep[];
+  /** Playbooks the agent loaded, and when. */
+  playbookUses?: { id: string; at: string }[];
+  /**
+   * Every time the agent handed over. `handover` is the card on screen and is
+   * cleared when the conversation goes back to the agent, which closing a case
+   * does too; this is the record that it happened.
+   */
+  handovers?: Pick<Handover, "reason" | "urgency" | "at">[];
+  /**
+   * How far the playbook learner has read. A guest keeps one conversation for
+   * life and it can hold many cases, so this is a watermark and not a flag:
+   * the next close reviews only what came after it.
+   */
+  learnedAt?: string;
+  learnedThroughMessageId?: string;
   /** Set once the case is finished. Moves it to Closed in the dashboard. */
   closedAt?: string;
 }
@@ -254,13 +293,24 @@ const dirty = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flush(): void {
+  void flushState();
+}
+
+/**
+ * Write pending changes now, and wait for them. For background work that runs
+ * after a response, where nothing else keeps the process alive for the timer.
+ */
+export async function flushState(): Promise<void> {
+  clearTimeout(flushTimer);
   flushTimer = undefined;
   const ids = [...dirty];
   dirty.clear();
-  for (const id of ids) {
-    const state = store().byConversation.get(id);
-    if (state) void saveCaseState(id, state);
-  }
+  await Promise.all(
+    ids.map((id) => {
+      const state = store().byConversation.get(id);
+      return state ? saveCaseState(id, state) : undefined;
+    }),
+  );
 }
 
 function touch(conversationId: string): void {
@@ -275,6 +325,7 @@ function emptyState(): AgentState {
   return {
     approvals: [],
     actions: [],
+    jobs: [],
     mode: "auto",
     needsAttention: false,
     events: [],
@@ -325,6 +376,7 @@ function settleInterruptedSteps(state: AgentState): void {
 function heal(state: AgentState): AgentState {
   state.approvals ??= [];
   state.actions ??= [];
+  state.jobs ??= [];
   state.events ??= [];
   state.progress ??= {};
   state.steps ??= [];
@@ -337,17 +389,23 @@ function heal(state: AgentState): AgentState {
 /**
  * Recompute whether a person still owes this case anything.
  *
- * A pending approval, or a job on somebody's desk. Derived rather than
- * tracked, because every path that can clear the flag has to agree on what
- * clearing it means — and the one path that disagreed is how a conversation
- * handed back to the agent sat in "Need Attention" with nothing to attend to.
+ * A pending approval, a job on somebody's desk, an unacknowledged handover, or
+ * an unanswered close suggestion. Derived rather than tracked, because every
+ * path that can clear the flag has to agree on what clearing it means — and
+ * the one path that disagreed is how a conversation handed back to the agent
+ * sat in "Need Attention" with nothing to attend to.
  */
 function recomputeAttention(state: AgentState): void {
   const openApproval = state.approvals.some((a) => a.status === "pending");
   const openTask = state.actions.some(
     (a) => a.executor === "human" && a.status === "in_progress",
   );
-  state.needsAttention = openApproval || openTask;
+  const openHandover = Boolean(
+    state.handover && !state.handover.acknowledgedAt,
+  );
+  const openCloseSuggestion = Boolean(state.closeSuggestion);
+  state.needsAttention =
+    openApproval || openTask || openHandover || openCloseSuggestion;
   if (!state.needsAttention) state.attentionReason = undefined;
 }
 
@@ -376,14 +434,20 @@ export function createApproval(input: {
   party?: { name: string; detail?: string; contact?: string };
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  targetActionId?: string;
 }): StoredApproval {
   const state = stateFor(input.conversationId);
 
-  // One pending approval per action at a time. A guest who writes three times
-  // about the same leak should not produce three identical plumber cards.
+  // One pending approval per action (and target action, when cancelling) at a
+  // time. A guest who writes three times about the same leak should not
+  // produce three identical plumber cards.
   const duplicate = state.approvals.find(
     (approval) =>
-      approval.status === "pending" && approval.action === input.action,
+      approval.status === "pending" &&
+      approval.action === input.action &&
+      (input.targetActionId
+        ? approval.targetActionId === input.targetActionId
+        : true),
   );
   if (duplicate) return duplicate;
 
@@ -397,6 +461,30 @@ export function createApproval(input: {
   state.needsAttention = true;
   state.attentionReason = input.title;
   touch(input.conversationId);
+  return approval;
+}
+
+/**
+ * Withdraw a pending approval before a human acts on it.
+ *
+ * Used when the guest says the problem resolved itself before anyone approved
+ * dispatching a vendor. Nothing was sent externally, so withdrawing is safe
+ * and immediately clears the pending gate.
+ */
+export function withdrawApproval(
+  conversationId: string,
+  approvalId: string,
+  reason: string,
+): StoredApproval | undefined {
+  const state = stateFor(conversationId);
+  const approval = state.approvals.find((candidate) => candidate.id === approvalId);
+  if (!approval || approval.status !== "pending") return undefined;
+
+  approval.status = "withdrawn";
+  approval.decidedAt = new Date().toISOString();
+  approval.withdrawnReason = reason;
+  recomputeAttention(state);
+  touch(conversationId);
   return approval;
 }
 
@@ -450,16 +538,35 @@ export function decideApproval(
     detail: approval.party
       ? [approval.party.name, approval.party.detail].filter(Boolean).join(" · ")
       : undefined,
+    targetActionId: approval.targetActionId,
     status: "in_progress",
     startedAt: new Date().toISOString(),
   };
   state.actions.push(action);
+
+  // When a cancellation is approved for an action that is still in flight,
+  // settle the original action as cancelled so only the cancellation task
+  // remains open on the case.
+  if (approval.action === "cancel_job" && approval.targetActionId) {
+    const target = state.actions.find(
+      (candidate) => candidate.id === approval.targetActionId,
+    );
+    if (target && target.status !== "cancelled") {
+      target.status = "cancelled";
+      target.update = approval.rationale
+        ? `Cancelled: ${approval.rationale}`
+        : "Cancelled";
+      target.completedAt ??= new Date().toISOString();
+    }
+  }
 
   // Approving a call does not take it off the operator's plate — it puts it
   // on. The conversation stays flagged until somebody has actually rung.
   if (executor === "human") {
     state.needsAttention = true;
     state.attentionReason = labels.running;
+  } else {
+    recomputeAttention(state);
   }
 
   touch(approval.conversationId);
@@ -471,6 +578,8 @@ function guestLineFor(action: string, subject: string): string {
   switch (action) {
     case "dispatch_vendor":
       return `We are arranging a ${subject} for you`;
+    case "cancel_job":
+      return `We are cancelling the ${subject} for you`;
     case "offer_compensation":
       return `We are arranging the ${subject}`;
     case "request_access_code":
@@ -505,6 +614,12 @@ function labelFor(
           done: `Called the ${subject}`,
           guest,
         };
+      case "cancel_job":
+        return {
+          running: `Call to cancel the ${subject}`,
+          done: `Cancelled the ${subject}`,
+          guest,
+        };
       case "contact_owner":
         return { running: "Call the owner", done: "Called the owner", guest };
       case "request_access_code":
@@ -527,6 +642,12 @@ function labelFor(
       return {
         running: `Emailed ${subject}`,
         done: `Contacted ${subject}`,
+        guest,
+      };
+    case "cancel_job":
+      return {
+        running: `Emailed to cancel ${subject}`,
+        done: `Cancelled ${subject}`,
         guest,
       };
     case "offer_compensation":
@@ -585,6 +706,56 @@ export function completeAction(
     return action;
   }
   return undefined;
+}
+
+/**
+ * Record an internal maintenance or housekeeping job opened by `raise_job`.
+ *
+ * Stored in `AgentState` so the agent and operators can see it on later turns
+ * and cancel it if the problem resolves itself.
+ */
+export function recordRaisedJob(
+  conversationId: string,
+  input: {
+    department: "maintenance" | "housekeeping";
+    summary: string;
+    priority: "urgent" | "high" | "medium" | "low";
+    details?: string;
+    unitId: string | null;
+    reservationId: string | null;
+  },
+): RaisedJob {
+  const state = stateFor(conversationId);
+  const job: RaisedJob = {
+    id: randomUUID(),
+    department: input.department,
+    summary: input.summary,
+    priority: input.priority,
+    details: input.details || undefined,
+    unitId: input.unitId,
+    reservationId: input.reservationId,
+    status: "open",
+    createdAt: new Date().toISOString(),
+  };
+  (state.jobs ??= []).push(job);
+  touch(conversationId);
+  return job;
+}
+
+/** Cancel an internal job opened by `raise_job`. */
+export function cancelRaisedJob(
+  conversationId: string,
+  jobId: string,
+  reason: string,
+): RaisedJob | undefined {
+  const state = stateFor(conversationId);
+  const job = (state.jobs ?? []).find((candidate) => candidate.id === jobId);
+  if (!job || job.status !== "open") return undefined;
+  job.status = "cancelled";
+  job.cancelledAt = new Date().toISOString();
+  job.cancelReason = reason;
+  touch(conversationId);
+  return job;
 }
 
 /**
@@ -685,6 +856,11 @@ export function recordHandover(input: {
     at: new Date().toISOString(),
   };
   state.handover = handover;
+  (state.handovers ??= []).push({
+    reason: handover.reason,
+    urgency: handover.urgency,
+    at: handover.at,
+  });
   state.mode = "manual";
   // A case the agent is escalating is not a finished one, whatever anybody
   // decided earlier. Without this an emergency on a closed conversation
@@ -906,6 +1082,29 @@ export function dismissCloseSuggestion(conversationId: string): void {
   const state = stateFor(conversationId);
   state.closeSuggestion = undefined;
   recomputeAttention(state);
+  touch(conversationId);
+}
+
+export function recordPlaybookUsed(
+  conversationId: string,
+  playbookId: string,
+): void {
+  const state = stateFor(conversationId);
+  (state.playbookUses ??= []).push({
+    id: playbookId,
+    at: new Date().toISOString(),
+  });
+  touch(conversationId);
+}
+
+/** Move the learner's watermark. See `AgentState.learnedAt`. */
+export function markCaseLearned(
+  conversationId: string,
+  through: { at: string; messageId?: string },
+): void {
+  const state = stateFor(conversationId);
+  state.learnedAt = through.at;
+  if (through.messageId) state.learnedThroughMessageId = through.messageId;
   touch(conversationId);
 }
 

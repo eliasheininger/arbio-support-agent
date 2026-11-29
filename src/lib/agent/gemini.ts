@@ -225,6 +225,49 @@ export async function callModel(
   });
 }
 
+/** Nobody is waiting on these, so they may think for longer. */
+const BACKGROUND_TIMEOUT_MS = 60_000;
+
+export interface StructuredCall {
+  systemInstruction: string;
+  messages: { role: "user" | "model"; text: string }[];
+  responseSchema: Schema;
+}
+
+/**
+ * One background call that answers with JSON, for the playbook learner.
+ *
+ * Thinking tokens count against `maxOutputTokens`, and at medium effort they
+ * alone run to about 1,500. The cap has to leave room for the answer as well,
+ * or the model stops mid-string or before writing anything.
+ */
+export async function callStructuredJsonModel(
+  call: StructuredCall,
+): Promise<string> {
+  const response = await getClient().models.generateContent({
+    model: geminiModel(),
+    contents: call.messages.map(({ role, text }) => ({
+      role,
+      parts: [{ text }],
+    })),
+    config: {
+      systemInstruction: call.systemInstruction,
+      temperature: 0.2,
+      maxOutputTokens: 8192,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      responseMimeType: "application/json",
+      responseSchema: call.responseSchema,
+      abortSignal: AbortSignal.timeout(BACKGROUND_TIMEOUT_MS),
+    },
+  });
+  const text = response.text?.trim();
+  if (!text) {
+    const reason = response.candidates?.[0]?.finishReason ?? "no candidates";
+    throw new Error(`Gemini returned no text (${reason})`);
+  }
+  return text;
+}
+
 /**
  * The guest's most recent photos, as the model takes them.
  *

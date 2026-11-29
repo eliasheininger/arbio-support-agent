@@ -89,6 +89,15 @@ Server-rendered operator UI:
 - the approvals queue, where an operator approves, edits, or rejects a
   proposed action — and can take over the conversation entirely.
 
+### Learning from finished cases (`src/lib/agent/learner.ts`)
+
+When a case closes and it had no written process, or needed a person, the
+learner reads it in the background and may draft a playbook. The draft waits on
+the dashboard under **Playbook suggestions**; once an operator approves it,
+`load_playbook` offers it from the next turn. Nothing else makes a learned
+playbook live. See
+[`0009`](decisions/0009-learned-playbooks-are-drafts.md).
+
 ## Principles
 
 1. **Nothing consequential happens unreviewed.** The default for any action
@@ -109,6 +118,7 @@ Tracked as decision records in [`decisions/`](decisions): Meta Cloud API
 Supabase Postgres ([`0004`](decisions/0004-supabase-postgres.md)), Gemini
 ([`0005`](decisions/0005-gemini-as-the-llm-provider.md)), Gradium voice ASR
 ([`0006`](decisions/0006-gradium-for-voice-messages.md)), Vonage Messages API
-([`0007`](decisions/0007-vonage-as-a-second-whatsapp-provider.md)), and Tavily
-web search ([`0008`](decisions/0008-tavily-for-web-search.md)). Operator
+([`0007`](decisions/0007-vonage-as-a-second-whatsapp-provider.md)), Tavily
+web search ([`0008`](decisions/0008-tavily-for-web-search.md)), and learned
+playbooks ([`0009`](decisions/0009-learned-playbooks-are-drafts.md)). Operator
 authentication is implemented in `src/proxy.ts` (fail-closed in production).

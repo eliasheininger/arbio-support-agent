@@ -47,15 +47,22 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (
     body.status !== undefined &&
     body.status !== "done" &&
-    body.status !== "failed"
+    body.status !== "failed" &&
+    body.status !== "cancelled"
   ) {
     return Response.json(
-      { error: 'status must be "done" or "failed"' },
+      { error: 'status must be "done", "failed", or "cancelled"' },
       { status: 400 },
     );
   }
   const status = body.status ?? "done";
-  const notifyGuest = body.notifyGuest !== false;
+  // Cancelling a task is internal by default so an operator note like
+  // "Cancelled by operator" is not forwarded verbatim to the guest unless
+  // notifyGuest is explicitly set to true.
+  const notifyGuest =
+    status === "cancelled"
+      ? body.notifyGuest === true
+      : body.notifyGuest !== false;
 
   if (!actionId) {
     return Response.json({ error: "actionId is required" }, { status: 400 });
@@ -83,7 +90,11 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!existing) {
     return Response.json({ error: "no such action" }, { status: 404 });
   }
-  if (existing.status !== "in_progress") {
+  const canTransition =
+    status === "cancelled"
+      ? existing.status === "in_progress" || existing.status === "done"
+      : existing.status === "in_progress";
+  if (!canTransition) {
     return Response.json({ action: existing, alreadyFinished: true });
   }
 

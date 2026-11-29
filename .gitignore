@@ -42,5 +42,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# playbook suggestions waiting for an operator: they quote cases
+/data/playbooks/learned/drafts/
+
 # agent worktrees — full checkouts, never part of a commit
 .claude/worktrees/

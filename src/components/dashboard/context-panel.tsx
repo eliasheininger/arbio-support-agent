@@ -7,6 +7,7 @@ import {
   House,
   TriangleAlert,
   UserRound,
+  X,
 } from "lucide-react";
 import { cn } from "cn";
 
@@ -29,10 +30,12 @@ export function ContextPanel({
   conversation,
   onCompleteAction,
   onTakeOverAction,
+  onCancelAction,
 }: {
   conversation: Conversation;
   onCompleteAction: (actionId: string, update: string) => void;
   onTakeOverAction: (actionId: string) => void;
+  onCancelAction: (actionId: string, reason: string) => void;
 }) {
   const { details, steps, activeActions } = conversation;
 
@@ -68,6 +71,7 @@ export function ContextPanel({
                   action={action}
                   onComplete={onCompleteAction}
                   onTakeOver={onTakeOverAction}
+                  onCancel={onCancelAction}
                 />
               ))}
             </CardContent>
@@ -88,6 +92,7 @@ export function ContextPanel({
                   action={action}
                   onComplete={onCompleteAction}
                   onTakeOver={onTakeOverAction}
+                  onCancel={onCancelAction}
                 />
               ))}
             </CardContent>
@@ -232,14 +237,17 @@ function ActionRow({
   action,
   onComplete,
   onTakeOver,
+  onCancel,
 }: {
   action: ActiveAction;
   onComplete: (actionId: string, update: string) => void;
   onTakeOver: (actionId: string) => void;
+  onCancel: (actionId: string, reason: string) => void;
 }) {
   const [outcome, setOutcome] = React.useState("");
   const isRunning = action.status === "in_progress";
   const failed = action.status === "failed";
+  const cancelled = action.status === "cancelled";
   const heading = isRunning
     ? action.label
     : (action.outcomeLabel ?? action.label);
@@ -265,10 +273,21 @@ function ActionRow({
           </span>
         )}
         {failed && <TriangleAlert className="size-4 text-destructive" />}
+        {cancelled && (
+          <span className="flex size-4 items-center justify-center rounded-full bg-muted-foreground/20 text-muted-foreground">
+            <X className="size-2.5" strokeWidth={3} />
+          </span>
+        )}
       </span>
 
       <div className="min-w-0 flex-1">
-        <p className={cn("text-sm font-medium", failed && "text-destructive")}>
+        <p
+          className={cn(
+            "text-sm font-medium",
+            failed && "text-destructive",
+            cancelled && "text-muted-foreground line-through",
+          )}
+        >
           {heading}
         </p>
         {action.detail && (
@@ -292,7 +311,7 @@ function ActionRow({
         <p className="mt-1 text-xs text-timestamp">
           {isRunning
             ? `Started ${timeOf(action.startedAt)}`
-            : `${failed ? "Failed" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
+            : `${failed ? "Failed" : cancelled ? "Cancelled" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
         </p>
 
         {/* Whoever did the work says how it went, so the agent's own jobs do
@@ -305,15 +324,26 @@ function ActionRow({
             <p className="text-xs text-muted-foreground">
               Waiting for a reply to read.
             </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 shrink-0 text-xs"
-              onClick={() => onTakeOver(action.id)}
-            >
-              Take over
-            </Button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 shrink-0 text-xs text-muted-foreground"
+                onClick={() => onCancel(action.id, "Cancelled by operator")}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 shrink-0 text-xs"
+                onClick={() => onTakeOver(action.id)}
+              >
+                Take over
+              </Button>
+            </div>
           </div>
         )}
 
@@ -343,11 +373,30 @@ function ActionRow({
             >
               Done
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs text-muted-foreground"
+              onClick={() => {
+                const reason = outcome.trim() || "Cancelled by operator";
+                onCancel(action.id, reason);
+                setOutcome("");
+              }}
+            >
+              Cancel
+            </Button>
           </form>
         )}
       </div>
       <span className="sr-only">
-        {isRunning ? "In progress" : failed ? "Failed" : "Done"}
+        {isRunning
+          ? "In progress"
+          : failed
+            ? "Failed"
+            : cancelled
+              ? "Cancelled"
+              : "Done"}
       </span>
     </div>
   );

@@ -14,6 +14,7 @@
 import type { NextRequest } from "next/server";
 import { connection } from "next/server";
 
+import { ensurePlaybooksLoaded } from "@/lib/agent/playbooks";
 import { ensureStateLoaded } from "@/lib/agent/state";
 import { TOOLS, TOOLS_BY_NAME } from "@/lib/agent/tools/registry";
 import type { ToolContext } from "@/lib/agent/tools/types";
@@ -24,6 +25,8 @@ export async function GET(): Promise<Response> {
   if (!isSimulatorEnabled()) {
     return Response.json({ error: "not found" }, { status: 404 });
   }
+  // load_playbook lists the approved playbooks, so they have to be in memory.
+  await ensurePlaybooksLoaded();
   return Response.json({
     tools: TOOLS.map((tool) => ({
       name: tool.name,

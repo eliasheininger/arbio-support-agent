@@ -75,6 +75,7 @@ function toState(row: Row): AgentState {
   return {
     approvals: rest.approvals ?? [],
     actions: rest.actions ?? [],
+    jobs: rest.jobs ?? [],
     events: rest.events ?? [],
     progress: rest.progress ?? {},
     steps: rest.steps ?? [],
@@ -82,6 +83,10 @@ function toState(row: Row): AgentState {
     attentionReason: rest.attentionReason,
     closeSuggestion: rest.closeSuggestion,
     handover: rest.handover,
+    playbookUses: rest.playbookUses,
+    handovers: rest.handovers,
+    learnedAt: rest.learnedAt,
+    learnedThroughMessageId: rest.learnedThroughMessageId,
     mode: row.mode,
     closedAt: toIso(row.closed_at),
   };

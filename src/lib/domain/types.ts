@@ -91,7 +91,7 @@ export interface ApprovalRequest {
   /** Set when reaching the party is a choice, because it decides who acts. */
   channel?: "phone" | "email";
   facts: ApprovalFact[];
-  status: "pending" | "approved" | "declined";
+  status: "pending" | "approved" | "declined" | "withdrawn";
 }
 
 /**
@@ -101,7 +101,7 @@ export interface ApprovalRequest {
  * refund has to clear. This is what the operator sees in the meantime, so an
  * approval does not simply vanish with nothing to show for it.
  */
-export type ActiveActionStatus = "in_progress" | "done" | "failed";
+export type ActiveActionStatus = "in_progress" | "done" | "failed" | "cancelled";
 
 /**
  * Who has to do the work.
@@ -197,6 +197,28 @@ export interface CloseSuggestion {
   reason: string;
   /** ISO 8601. */
   at: string;
+}
+
+/**
+ * A playbook the agent would like to follow from now on, drafted from a case
+ * that had no written process. Nothing uses it until an operator approves it.
+ */
+export interface PlaybookSuggestion {
+  id: string;
+  targetId: string;
+  label: string;
+  /** What a guest would write for this to apply. Also what the agent sees. */
+  when: string;
+  /** Markdown, shown as text. */
+  content: string;
+  /** The live text it would replace. */
+  currentContent?: string;
+  kind: "new" | "addition" | "update";
+  rationale: string;
+  /** What people said or decided in the case, quoted. */
+  evidence: string[];
+  /** What to look at twice before approving. */
+  warnings: string[];
 }
 
 /** The context an operator needs without leaving the screen. */

@@ -22,4 +22,5 @@ to a page.
 - [0006 — Gradium for voice messages](0006-gradium-for-voice-messages.md)
 - [0007 — Vonage as a second WhatsApp provider](0007-vonage-as-a-second-whatsapp-provider.md)
 - [0008 — Tavily for live web search](0008-tavily-for-web-search.md)
+- [0009 — Learned playbooks are drafts until an operator approves them](0009-learned-playbooks-are-drafts.md)
 - [0010 — Gemini 4 Neon as the default model](0010-gemini-4-neon-as-the-default-model.md)

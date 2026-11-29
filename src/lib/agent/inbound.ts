@@ -25,6 +25,7 @@ import { isReaction } from "@/lib/whatsapp/normalize";
 
 import { record, summarise } from "./activity";
 import { geminiConfigured } from "./gemini";
+import { ensurePlaybooksLoaded } from "./playbooks";
 import { runAgentTurn } from "./run";
 import {
   createApproval,
@@ -58,20 +59,36 @@ async function supersededBy(
   return lastInbound !== undefined && lastInbound.id !== message.id;
 }
 
+/** What the caller has to follow up on once the guest has been answered. */
+export interface InboundOutcome {
+  /** The agent closed the case during this turn. */
+  closedCase: boolean;
+}
+
 export async function handleInboundMessage(
   message: Message,
   conversation: Conversation,
-): Promise<void> {
-  if (!autoreplyEnabled()) return;
-  if (isReaction(message)) return;
+): Promise<InboundOutcome> {
+  if (!autoreplyEnabled() || isReaction(message)) return { closedCase: false };
 
+  await ensureStateLoaded();
+  const closedBefore = getAgentState(conversation.id).closedAt;
+  await answerInbound(message, conversation);
+  const closedAfter = getAgentState(conversation.id).closedAt;
+  return { closedCase: Boolean(closedAfter) && closedAfter !== closedBefore };
+}
+
+async function answerInbound(
+  message: Message,
+  conversation: Conversation,
+): Promise<void> {
   // Before anything reads or writes the mode: a cold process has an empty
   // map, and would take a conversation an operator put on manual for one on
   // auto and answer over them. It has to come before the transcription
   // check below as well — that path calls flagForAttention, and hydration
   // skips a conversation already in the map, so a write that landed first
   // would stop the stored state from ever being read back.
-  await ensureStateLoaded();
+  await Promise.all([ensureStateLoaded(), ensurePlaybooksLoaded()]);
 
   // The turn for the newest message answers for all of them, so it must not
   // start while one is still unreadable.

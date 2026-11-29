@@ -29,12 +29,22 @@ import {
   type SearchTopic,
 } from "@/lib/search/tavily";
 
-import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
 import {
+  listPlaybooks,
+  loadPlaybook,
+  playbookIds,
+  playbookLabel,
+} from "../playbooks";
+import {
+  cancelRaisedJob,
   closeCase,
+  getAgentState,
   getMode,
   recordHandover,
+  recordPlaybookUsed,
+  recordRaisedJob,
   suggestClose,
+  withdrawApproval,
 } from "../state";
 import {
   asNumber,
@@ -48,21 +58,6 @@ import {
 const result = (output: unknown): ToolOutcome => ({ kind: "result", output });
 
 /** Plain-language topic names for `load_playbook`, instead of internal IDs. */
-const PLAYBOOK_LABELS: Record<string, string> = {
-  "something-broken": "Broken appliance or fault",
-  "cannot-get-in": "Lockout or access issue",
-  wifi: "Wi-Fi or internet",
-  "not-clean": "Cleaning issue",
-  "move-apartment": "Apartment move",
-  "building-emergency": "Building emergency",
-  "late-checkout": "Late check-out",
-  "early-checkin": "Early check-in",
-  "extend-stay": "Stay extension",
-  parking: "Parking",
-  "missing-item": "Missing item",
-  "no-written-process": "General escalation",
-};
-
 function outputRecord(outcome?: ToolOutcome): Record<string, unknown> | null {
   if (!outcome || outcome.kind !== "result") return null;
   if (!outcome.output || typeof outcome.output !== "object") return null;
@@ -262,42 +257,61 @@ const getBuilding: ToolDefinition = {
   },
 };
 
+function buildLoadPlaybookSpec(): {
+  description: string;
+  parameters: ToolDefinition["parameters"];
+} {
+  const entries = listPlaybooks();
+  return {
+    description: [
+      "Load how Arbio handles this kind of case: who is involved, the order of the steps, and the mistakes this process usually produces. Call it as soon as you can tell what the case is about, before doing anything beyond finding the booking — the steps have an order, and the playbook is what tells you a cleaning partner has to be asked before a late check-out is promised, or that nobody touches a building's heating at night.",
+      "",
+      "Available:",
+      ...entries.map((entry) => `- ${entry.id}: ${entry.when}`),
+    ].join("\n"),
+    parameters: {
+      type: "object",
+      properties: {
+        case_type: { type: "string", enum: entries.map((entry) => entry.id) },
+      },
+      required: ["case_type"],
+    },
+  };
+}
+
 const openPlaybook: ToolDefinition = {
   name: "load_playbook",
-  description: [
-    "Load how Arbio handles this kind of case: who is involved, the order of the steps, and the mistakes this process usually produces. Call it as soon as you can tell what the case is about, before doing anything beyond finding the booking — the steps have an order, and the playbook is what tells you a cleaning partner has to be asked before a late check-out is promised, or that nobody touches a building's heating at night.",
-    "",
-    "Available:",
-    ...PLAYBOOKS.map((entry) => `- ${entry.id}: ${entry.when}`),
-  ].join("\n"),
-  gate: "auto",
-  parameters: {
-    type: "object",
-    properties: {
-      case_type: { type: "string", enum: playbookIds() },
-    },
-    required: ["case_type"],
+  // Read per call, not once at import: an approved playbook has to be on
+  // offer from the next turn.
+  get description() {
+    return buildLoadPlaybookSpec().description;
   },
+  get parameters() {
+    return buildLoadPlaybookSpec().parameters;
+  },
+  gate: "auto",
   describe(args) {
     const id = asString(args.case_type);
-    const topic = PLAYBOOK_LABELS[id] ?? (id ? capitalize(id.replace(/-/g, " ")) : undefined);
+    const topic =
+      playbookLabel(id) ??
+      (id ? capitalize(id.replace(/-/g, " ")) : undefined);
     return {
       runningTitle: "Checking Arbio guidelines",
       doneTitle: "Checked Arbio guidelines",
       description: topic,
     };
   },
-  execute(args) {
+  execute(args, context) {
     const id = asString(args.case_type);
     const playbook = loadPlaybook(id);
-    return result(
-      playbook
-        ? { caseType: id, playbook }
-        : {
-            error: `No playbook called ${id || "(none)"}`,
-            available: playbookIds(),
-          },
-    );
+    if (playbook) {
+      recordPlaybookUsed(context.conversationId, id);
+      return result({ caseType: id, playbook });
+    }
+    return result({
+      error: `No playbook called ${id || "(none)"}`,
+      available: playbookIds(),
+    });
   },
 };
 
@@ -447,7 +461,13 @@ const getScheduledWork: ToolDefinition = {
   execute(args, context) {
     const resolved = authorizedUnitId(args, context);
     if (!resolved.ok) return result({ error: resolved.error });
-    return result({ jobs: getJobsForUnit(resolved.unitId) });
+    const raisedJobs = (getAgentState(context.conversationId).jobs ?? []).filter(
+      (j) => j.status === "open" && (!j.unitId || j.unitId === resolved.unitId),
+    );
+    return result({
+      jobs: getJobsForUnit(resolved.unitId),
+      ...(raisedJobs.length > 0 ? { raisedJobs } : {}),
+    });
   },
 };
 
@@ -734,21 +754,102 @@ const raiseJob: ToolDefinition = {
     };
   },
   execute(args, context) {
-    // Nothing is written to the real job plan yet — there is no write API in
-    // the dataset. The job is reported back so the agent and the transcript
-    // both record that it was raised, and the operator can see it.
+    const department =
+      asString(args.department) === "housekeeping"
+        ? "housekeeping"
+        : "maintenance";
+    const rawPriority = asString(args.priority, "medium");
+    const priority = (
+      ["urgent", "high", "medium", "low"].includes(rawPriority)
+        ? rawPriority
+        : "medium"
+    ) as "urgent" | "high" | "medium" | "low";
+
+    // Stored in AgentState (persisted to case_state JSONB) so the agent and
+    // operators can see it on later turns and cancel it if the problem resolves
+    // itself. Nothing is written to the read-only Arbio dataset.
+    const job = recordRaisedJob(context.conversationId, {
+      department,
+      summary: asString(args.summary),
+      priority,
+      details: asString(args.details) || undefined,
+      unitId: context.unitId ?? null,
+      reservationId: context.reservationId ?? null,
+    });
     return result({
       raised: true,
       simulated: true,
-      job: {
-        department: asString(args.department, "maintenance"),
-        summary: asString(args.summary),
-        priority: asString(args.priority, "medium"),
-        details: asString(args.details),
-        unitId: context.unitId ?? null,
-        reservationId: context.reservationId ?? null,
-      },
+      job,
     });
+  },
+};
+
+const getCaseRequests: ToolDefinition = {
+  name: "get_case_requests",
+  description:
+    "Check what approvals, dispatched vendor actions, and logged jobs currently exist on this conversation. Call this when the guest asks for a status update, says a problem resolved itself and wants to cancel a requested plumber/technician, or before closing a case if something may still be open.",
+  gate: "auto",
+  parameters: { type: "object", properties: {} },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    const pending = Array.isArray(out?.pendingApprovals)
+      ? out.pendingApprovals.length
+      : undefined;
+    const actions = Array.isArray(out?.actions) ? out.actions.length : undefined;
+    const jobs = Array.isArray(out?.raisedJobs) ? out.raisedJobs.length : undefined;
+    let description: string | undefined;
+    if (pending !== undefined && actions !== undefined && jobs !== undefined) {
+      const parts = [
+        pending > 0 ? `${plural(pending, "pending approval")}` : undefined,
+        actions > 0 ? `${plural(actions, "action")}` : undefined,
+        jobs > 0 ? `${plural(jobs, "logged job")}` : undefined,
+      ].filter(Boolean);
+      description = parts.length > 0 ? parts.join(" · ") : "No open requests";
+    }
+    return {
+      runningTitle: "Checking case requests",
+      doneTitle: "Checked case requests",
+      description,
+    };
+  },
+  execute(_args, context) {
+    const state = getAgentState(context.conversationId);
+    // Contacts (phone numbers / emails) are stripped from LLM read views to
+    // keep external PII out of model context; the server resolves them when
+    // building an approval card.
+    const pendingApprovals = state.approvals
+      .filter((a) => a.status === "pending")
+      .map((a) => ({
+        id: a.id,
+        action: a.action,
+        subject: a.subject,
+        title: a.title,
+        partyName: a.party?.name,
+        channel: a.channel,
+        createdAt: a.createdAt,
+      }));
+    const actions = state.actions.map((a) => ({
+      id: a.id,
+      action: a.action,
+      label: a.label,
+      outcomeLabel: a.outcomeLabel,
+      detail: a.detail,
+      channel: a.channel,
+      status: a.status,
+      update: a.update,
+      startedAt: a.startedAt,
+      completedAt: a.completedAt,
+    }));
+    const raisedJobs = (state.jobs ?? []).map((j) => ({
+      id: j.id,
+      department: j.department,
+      summary: j.summary,
+      priority: j.priority,
+      status: j.status,
+      createdAt: j.createdAt,
+      cancelledAt: j.cancelledAt,
+    }));
+    return result({ pendingApprovals, actions, raisedJobs });
   },
 };
 
@@ -811,7 +912,7 @@ const escalate: ToolDefinition = {
 const closeTheCase: ToolDefinition = {
   name: "close_case",
   description:
-    "Close the case once the problem is actually fixed and the guest has said so. Do not close because you have arranged something — a booked plumber is not a repaired sink, and a refund alone never closes a case. If anything is still open it will refuse and tell you why.",
+    "Close the case once the problem is actually fixed and the guest has said so. Do not close because you have arranged something — a booked plumber is not a repaired sink, and a refund alone never closes a case. If the problem resolved itself while a request is still pending or a vendor was dispatched, call cancel_job first. If anything is still open it will refuse and tell you why.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -1162,7 +1263,7 @@ const offerMove: ToolDefinition = {
 const changeBooking: ToolDefinition = {
   name: "change_booking",
   description:
-    "Change the booking: a late check-out, an early check-in, or extra nights. Late check-outs and extra nights need a human — they depend on the cleaning plan and on whether anyone arrives, and they are paid. An early check-in is answered from the cleaning plan when the departure cleaning is already finished. Do NOT use this just to tell a guest when the flat will be ready: read get_scheduled_work and say so.",
+    "Change the booking: a late check-out, an early check-in, or extra nights. Late check-outs and extra nights need a human — they depend on the cleaning plan and on whether anyone arrives, and they are paid. For an early check-in request on arrival day, call this with change='early_checkin': it checks the cleaning plan and confirms automatically if departure cleaning is finished and no repair is planned, otherwise it asks a human. Do NOT call this if the guest is only asking about the standard check-in time or cleaning progress without requesting a booking change.",
   gate: "approval",
   parameters: {
     type: "object",
@@ -1281,6 +1382,238 @@ const contactOwner: ToolDefinition = {
   },
 };
 
+const cancelJob: ToolDefinition = {
+  name: "cancel_job",
+  description:
+    "Cancel a previously requested vendor dispatch, booking change, or logged maintenance/housekeeping job — for example when the problem resolved itself and the guest no longer needs a plumber. Call get_case_requests first if you are unsure what is open. If the request is still pending approval (nothing sent out yet) or is only an internal logged job, it is withdrawn immediately. If a vendor was already approved or dispatched, cancelling requires human approval so the vendor is actually called or emailed to stand down.",
+  gate: "approval",
+  parameters: {
+    type: "object",
+    properties: {
+      targetId: {
+        type: "string",
+        description:
+          "ID of the pending approval, dispatched action, or logged job from get_case_requests.",
+      },
+      subject: {
+        type: "string",
+        description:
+          "What is being cancelled, e.g. 'plumber', 'heating engineer', 'late check-out'. Used to match if targetId is omitted.",
+      },
+      reason: {
+        type: "string",
+        description:
+          "Why the job is no longer needed, e.g. 'Guest confirmed the sink is draining again'.",
+      },
+      channel: {
+        type: "string",
+        enum: ["phone", "email"],
+        description:
+          "How to reach the vendor if a dispatch was already approved. Prefer phone when a technician may already be on the way.",
+      },
+    },
+    required: ["reason"],
+  },
+  describe(args, outcome) {
+    const subject = asString(args.subject, "job");
+    const out = outputRecord(outcome);
+    if (out?.cancelled === true) {
+      return {
+        runningTitle: "Cancelling request",
+        doneTitle: out.withdrawnApproval
+          ? "Withdrew pending request"
+          : "Cancelled logged job",
+        description: subject,
+      };
+    }
+    if (out?.cancelled === false) {
+      return {
+        runningTitle: "Cancelling request",
+        doneTitle: "Could not cancel request",
+        description: asString(out.error) || subject,
+      };
+    }
+    return {
+      runningTitle: "Requesting job cancellation",
+      doneTitle: "Requested job cancellation",
+      description: subject,
+    };
+  },
+  execute(args, context) {
+    const reason = asString(args.reason);
+    if (!reason) return result({ cancelled: false, error: "reason is required" });
+
+    const targetId = asString(args.targetId);
+    const subjectHint = asString(args.subject).toLowerCase();
+    const state = getAgentState(context.conversationId);
+
+    const matchesText = (...fields: (string | undefined)[]): boolean =>
+      Boolean(
+        subjectHint &&
+          fields.some((f) => f && f.toLowerCase().includes(subjectHint)),
+      );
+
+    // 1. Pending approval: nothing has been sent externally yet, so withdraw
+    // immediately without bothering an operator.
+    const pendingApprovals = state.approvals.filter(
+      (a) => a.status === "pending" && a.action !== "cancel_job",
+    );
+    const matchedPending = targetId
+      ? pendingApprovals.find((a) => a.id === targetId)
+      : pendingApprovals.find((a) =>
+          matchesText(a.subject, a.title, a.action, a.party?.name),
+        ) ?? (pendingApprovals.length === 1 ? pendingApprovals[0] : undefined);
+
+    if (matchedPending) {
+      const withdrawn = withdrawApproval(
+        context.conversationId,
+        matchedPending.id,
+        reason,
+      );
+      if (withdrawn) {
+        return result({
+          cancelled: true,
+          withdrawnApproval: {
+            id: withdrawn.id,
+            action: withdrawn.action,
+            subject: withdrawn.subject,
+            title: withdrawn.title,
+          },
+          note: "The pending request had not been approved or sent out yet, so it was withdrawn immediately.",
+        });
+      }
+    }
+
+    // 2. Approved action (in_progress or done): a vendor or external party may
+    // already have been contacted or scheduled. Cancelling is consequential and
+    // must be approved by a human so the vendor is actually notified.
+    const cancellableActions = state.actions.filter(
+      (a) =>
+        a.action !== "cancel_job" &&
+        (a.status === "in_progress" || a.status === "done"),
+    );
+    const matchedAction = targetId
+      ? cancellableActions.find((a) => a.id === targetId)
+      : cancellableActions.find((a) =>
+          matchesText(a.label, a.outcomeLabel, a.detail, a.action),
+        ) ??
+        (cancellableActions.length === 1 ? cancellableActions[0] : undefined);
+
+    if (matchedAction) {
+      const originalApproval = state.approvals.find(
+        (a) =>
+          a.status === "approved" &&
+          a.action === matchedAction.action &&
+          (matchedAction.detail
+            ? a.party?.name && matchedAction.detail.includes(a.party.name)
+            : true),
+      );
+      const subject =
+        asString(args.subject) ||
+        originalApproval?.subject ||
+        matchedAction.label;
+      const requestedChannel = asString(args.channel);
+      const channel: "phone" | "email" =
+        requestedChannel === "email"
+          ? "email"
+          : requestedChannel === "phone"
+            ? "phone"
+            : matchedAction.channel ?? "phone";
+      const partyName =
+        originalApproval?.party?.name ||
+        matchedAction.detail?.split(" · ")[0] ||
+        subject;
+      const contact =
+        matchedAction.contact ?? contactFor(partyName, channel);
+
+      return {
+        kind: "needs_approval",
+        proposal: {
+          action: "cancel_job",
+          targetActionId: matchedAction.id,
+          subject,
+          title:
+            channel === "phone"
+              ? `Someone needs to call to cancel the ${subject.toLowerCase()}`
+              : `Agent wants to email to cancel the ${subject.toLowerCase()}`,
+          rationale: reason,
+          channel,
+          party: {
+            name: partyName,
+            detail: originalApproval?.party?.detail ?? "Cancel requested job",
+            contact,
+          },
+          facts: [
+            { label: "Original task", value: matchedAction.label },
+            {
+              label: "Current status",
+              value:
+                matchedAction.status === "done"
+                  ? "Already confirmed / dispatched"
+                  : "In progress",
+            },
+            {
+              label: channel === "phone" ? "You call" : "Agent emails",
+              value:
+                contact ??
+                (channel === "phone"
+                  ? "No number on file"
+                  : "No address on file"),
+            },
+          ],
+        },
+      };
+    }
+
+    // 3. Open internal job from raise_job: internal, free and reversible.
+    const openJobs = (state.jobs ?? []).filter((j) => j.status === "open");
+    const matchedJob = targetId
+      ? openJobs.find((j) => j.id === targetId)
+      : openJobs.find((j) =>
+          matchesText(j.summary, j.department, j.details),
+        ) ?? (openJobs.length === 1 ? openJobs[0] : undefined);
+
+    if (matchedJob) {
+      const cancelled = cancelRaisedJob(
+        context.conversationId,
+        matchedJob.id,
+        reason,
+      );
+      if (cancelled) {
+        return result({
+          cancelled: true,
+          cancelledJob: {
+            id: cancelled.id,
+            department: cancelled.department,
+            summary: cancelled.summary,
+          },
+          note: "The internal job was cancelled.",
+        });
+      }
+    }
+
+    return result({
+      cancelled: false,
+      error:
+        "No matching pending approval, dispatched action, or open job found on this conversation.",
+      openPendingApprovals: pendingApprovals.map((a) => ({
+        id: a.id,
+        subject: a.subject,
+        title: a.title,
+      })),
+      openActions: cancellableActions.map((a) => ({
+        id: a.id,
+        label: a.label,
+        status: a.status,
+      })),
+      openJobs: openJobs.map((j) => ({
+        id: j.id,
+        summary: j.summary,
+      })),
+    });
+  },
+};
+
 /* -------------------------------------------------------------------------- */
 
 export const TOOLS: ToolDefinition[] = [
@@ -1293,12 +1626,14 @@ export const TOOLS: ToolDefinition[] = [
   searchWebTool,
   checkAvailabilityTool,
   getScheduledWork,
+  getCaseRequests,
   getLockStatus,
   findTeam,
   raiseJob,
   escalate,
   closeTheCase,
   dispatchVendor,
+  cancelJob,
   offerCompensation,
   requestAccessCode,
   offerMove,

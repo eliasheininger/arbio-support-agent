@@ -138,8 +138,8 @@ src/
   proxy.ts                # Operator auth gate (excludes signed webhooks)
 data/
   arbio/                  # Snapshot dataset (Sat 28 Nov 2026 10:00 Europe/Berlin)
-  playbooks/              # 12 Arbio operational playbooks from HOW_WE_WORK.md
-docs/                     # Architecture, agent design, HITL model, and 8 ADRs
+  playbooks/              # 12 Arbio operational playbooks from HOW_WE_WORK.md, plus learned/
+docs/                     # Architecture, agent design, HITL model, and 9 ADRs
 supabase/                 # Postgres migrations and seed data
 ```
 
@@ -152,7 +152,7 @@ supabase/                 # Postgres migrations and seed data
 | [`docs/whatsapp-integration.md`](docs/whatsapp-integration.md) | Inbound/outbound message flow |
 | [`docs/human-in-the-loop.md`](docs/human-in-the-loop.md) | Approval model and operator handover |
 | [`docs/roadmap.md`](docs/roadmap.md) | Completed milestones, demo path, and honest seams |
-| [`docs/decisions/`](docs/decisions) | Architecture decision records (ADRs 0001–0008) |
+| [`docs/decisions/`](docs/decisions) | Architecture decision records (ADRs 0001–0009) |
 
 ## License
 
