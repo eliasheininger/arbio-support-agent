@@ -45,7 +45,7 @@ export function ApprovalCard({
         {/* The gate is the clearest "your move" on the screen, so it wears
             the same orange eyebrow as a human task in the side panel. */}
         <ActorTag actor="human" state="running" className="mb-1">
-          Needs your approval
+          {approval.urgent ? "Urgent — needs your approval" : "Needs your approval"}
         </ActorTag>
         <CardTitle className="text-base leading-6 font-medium">
           {approval.title}

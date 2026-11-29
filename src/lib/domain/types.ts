@@ -91,6 +91,8 @@ export interface ApprovalRequest {
   /** Set when reaching the party is a choice, because it decides who acts. */
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  /** The guest cannot wait for the queue — locked out now, a leak spreading. */
+  urgent?: boolean;
   status: "pending" | "approved" | "declined";
 }
 
