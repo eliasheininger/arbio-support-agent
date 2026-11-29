@@ -117,7 +117,11 @@ const getApartment: ToolDefinition = {
       return result({
         error: "No apartment known yet. Call find_booking first.",
       });
-    return result(getUnit(unitId) ?? { error: `No apartment ${unitId}` });
+    return result(
+      getUnit(unitId, { reservationId: context.reservationId }) ?? {
+        error: `No apartment ${unitId}`,
+      },
+    );
   },
 };
 
@@ -189,7 +193,10 @@ const searchKnowledgeBase: ToolDefinition = {
   execute(args, context) {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
-    const hits = searchKnowledge(query, { unitId: context.unitId });
+    const hits = searchKnowledge(query, {
+      unitId: context.unitId,
+      reservationId: context.reservationId,
+    });
     return result(
       hits.length > 0
         ? { hits }

@@ -45,10 +45,16 @@ export interface Property {
   nearby?: unknown;
   houseRules?: unknown;
   accessInfo?: {
-    parking?: unknown;
+    parking?: ParkingInfo | null;
     checkInSteps?: CheckInStep[];
   } | null;
   operationalInfo?: unknown;
+}
+
+export interface ParkingInfo {
+  instructions?: string | null;
+  numberOfSpaces?: number | null;
+  parkingIncluded?: boolean | null;
 }
 
 export interface AccessMethod {
@@ -114,7 +120,7 @@ export interface Unit {
   houseRules?: unknown;
   equipmentAndAmenities?: EquipmentItem[];
   accessInfo?: {
-    parking?: unknown;
+    parking?: ParkingInfo | null;
     checkInSteps?: CheckInStep[];
   } | null;
   pointOfContacts?: unknown;
@@ -133,6 +139,7 @@ export interface Reservation {
   checkOutTime?: string;
   totalPrice?: number;
   totalPaid?: number;
+  pricing?: { extras?: { name?: string; status?: string }[] };
   guest?: {
     fullName?: string;
     email?: string;
