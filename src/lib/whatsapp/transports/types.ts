@@ -7,7 +7,7 @@
  * number needed" a configuration choice rather than a parallel code path.
  */
 
-import type { WhatsAppConfig } from "../config";
+import type { WhatsAppConfig, WhatsAppMode } from "../config";
 
 export type SendResult =
   | { ok: true; providerMessageId: string }
@@ -18,7 +18,7 @@ export type MediaResult =
   | { ok: false; error: string };
 
 export interface WhatsAppTransport {
-  readonly name: "mock" | "cloud";
+  readonly name: WhatsAppMode;
   /**
    * Hands a text message to the provider.
    *
@@ -26,7 +26,7 @@ export interface WhatsAppTransport {
    * that belongs in the transcript, not an exception to bubble up.
    */
   sendText(params: { to: string; body: string }): Promise<SendResult>;
-  /** Downloads a file a tenant sent. Like `sendText`, returns failures. */
+  /** Downloads a file a tenant sent, by `MessageMedia.providerId`. Like `sendText`, returns failures. */
   fetchMedia(mediaId: string): Promise<MediaResult>;
 }
 

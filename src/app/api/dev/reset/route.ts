@@ -7,9 +7,10 @@ export async function POST(): Promise<Response> {
   if (!isSimulatorEnabled()) {
     return Response.json({ error: "not found" }, { status: 404 });
   }
-  if (resolveConfig().mode === "cloud") {
+  const { mode } = resolveConfig();
+  if (mode !== "mock") {
     return Response.json(
-      { error: "reset is off in cloud mode: it would delete real tenants' messages" },
+      { error: `reset is off in ${mode} mode: it would delete real tenants' messages` },
       { status: 409 },
     );
   }

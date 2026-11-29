@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "whatsapp:setup": "node scripts/whatsapp-setup.mjs",
+    "vonage:setup": "node scripts/vonage-setup.mjs",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
     "db:reset": "supabase db reset --local",

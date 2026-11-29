@@ -1,5 +1,5 @@
 /**
- * The WhatsApp webhook.
+ * Meta's WhatsApp webhook.
  *
  *   GET   the one-time handshake Meta performs when the callback URL is saved
  *   POST  inbound messages and delivery receipts
@@ -17,21 +17,15 @@
  *   4. persist, skipping duplicates
  *   5. respond 200
  *   6. hand new messages to the agent
+ *
+ * Steps 4 to 6 are in lib/whatsapp/receive.ts, shared with Vonage's webhook.
  */
 
-import { after } from "next/server";
 import type { NextRequest } from "next/server";
 
-import { handleInboundMessage } from "@/lib/agent/inbound";
-import {
-  applyDeliveryStatus,
-  recordInbound,
-} from "@/lib/conversations/store";
-import type { Conversation, Message } from "@/lib/conversations/types";
-import { transcribeIfVoice } from "@/lib/speech/transcribe";
-import { saveIfImage } from "@/lib/storage/chat-images";
-import { resolveConfig } from "@/lib/whatsapp";
+import { isSimulatedMessageId, resolveConfig } from "@/lib/whatsapp";
 import { isWebhookPayload, normalizePayload } from "@/lib/whatsapp/normalize";
+import { receive } from "@/lib/whatsapp/receive";
 import { SIGNATURE_HEADER, resolveVerificationChallenge, verifySignature } from "@/lib/whatsapp/signature";
 
 /**
@@ -97,52 +91,16 @@ export async function POST(request: NextRequest): Promise<Response> {
     console.warn(`[whatsapp:webhook] ignored a change for phone number id ${id}, which is not ours`);
   }
 
-  // 4. Persist. Duplicates are expected, not exceptional.
-  const fresh: Array<{ message: Message; conversation: Conversation }> = [];
-  for (const input of inbound) {
-    const result = await recordInbound(input);
-    if (result.status === "recorded") {
-      fresh.push({ message: result.message, conversation: result.conversation });
-    } else {
-      console.log(`[whatsapp:webhook] duplicate ${result.providerMessageId}, skipped`);
-    }
+  // Replies go out through Vonage in that mode, from another number than the one
+  // a tenant wrote to at Meta. The simulator still delivers here.
+  const ours =
+    config.mode === "vonage"
+      ? inbound.filter((input) => isSimulatedMessageId(input.providerMessageId))
+      : inbound;
+  if (ours.length < inbound.length) {
+    console.warn("[whatsapp:webhook] ignored a message from Meta; the provider is Vonage");
   }
 
-  for (const status of statuses) {
-    await applyDeliveryStatus(status.providerMessageId, status.status, status.error);
-  }
-
-  // 6. Agent turns run after the response. Scheduled before returning, executed
-  //    after — an LLM call must never sit between Meta and its 200.
-  if (fresh.length > 0) {
-    // On its own, so a slow upload does not hold up the reply.
-    after(() => Promise.all(fresh.map(({ message }) => saveIfImage(message))));
-
-    after(async () => {
-      // Before the agent, and also when it is off: operators read them too. All
-      // at once, because a turn waits for the other voice messages in its
-      // conversation and would wait for one this loop has not reached.
-      const readable = await Promise.all(
-        fresh.map(async ({ message, conversation }) => ({
-          message: await transcribeIfVoice(message),
-          conversation,
-        })),
-      );
-      for (const { message, conversation } of readable) {
-        try {
-          await handleInboundMessage(message, conversation);
-        } catch (cause) {
-          // One failed turn must not stop the others.
-          console.error(`[whatsapp:webhook] agent turn failed for ${message.id}:`, cause);
-        }
-      }
-    });
-  }
-
-  // 5. Acknowledge.
-  return Response.json({
-    received: inbound.length,
-    recorded: fresh.length,
-    statuses: statuses.length,
-  });
+  // 4. to 6. The same for every provider.
+  return receive({ inbound: ours, statuses });
 }

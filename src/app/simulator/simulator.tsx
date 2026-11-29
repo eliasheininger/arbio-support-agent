@@ -44,6 +44,7 @@ import {
   type ServiceWindow,
 } from "@/lib/conversations/types";
 import { toWav } from "@/lib/wav";
+import type { WhatsAppMode } from "@/lib/whatsapp";
 
 interface ConversationWithWindow extends Conversation {
   serviceWindow: ServiceWindow;
@@ -51,13 +52,13 @@ interface ConversationWithWindow extends Conversation {
 }
 
 interface TranscriptResponse {
-  mode: "mock" | "cloud";
+  mode: WhatsAppMode;
   businessPhoneNumber: string;
   conversations: ConversationWithWindow[];
 }
 
 interface SimulatorProps {
-  mode: "mock" | "cloud";
+  mode: WhatsAppMode;
   businessPhoneNumber: string;
   graphApiVersion: string;
 }
@@ -605,7 +606,7 @@ function Header({
   onReset,
   busy,
 }: {
-  mode: "mock" | "cloud";
+  mode: WhatsAppMode;
   businessPhoneNumber: string;
   graphApiVersion: string;
   serviceWindow?: ServiceWindow;
@@ -624,10 +625,10 @@ function Header({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={mode === "cloud" ? "default" : "secondary"}>
-          {mode === "cloud"
-            ? "cloud — simulated chats stay local"
-            : "mock — no network"}
+        <Badge variant={mode === "mock" ? "secondary" : "default"}>
+          {mode === "mock"
+            ? "mock — no network"
+            : `${mode} — simulated chats stay local`}
         </Badge>
         <Badge variant="outline">{graphApiVersion}</Badge>
         <Badge variant="outline">+{businessPhoneNumber}</Badge>
