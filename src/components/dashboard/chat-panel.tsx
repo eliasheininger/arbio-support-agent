@@ -17,6 +17,7 @@ import { Composer } from "@/components/dashboard/composer";
 import { HandoverCard } from "@/components/dashboard/handover-card";
 import { MessageThread } from "@/components/dashboard/message-thread";
 import { usePendingAgentReply } from "@/hooks/use-pending-agent-reply";
+import { agentReplyOwedSince } from "@/lib/domain/actors";
 import type { Conversation, ConversationMode } from "@/lib/domain/types";
 
 interface ChatPanelProps {
@@ -123,16 +124,9 @@ export function ChatPanel({
   const [pinnedRef, pinnedHeight] = useOverlayHeight<HTMLDivElement>();
 
   // A reply is owed when the guest spoke last and the agent holds the
-  // conversation. Not in manual mode: the server still runs the turn there but
-  // holds the reply back, so nothing would ever replace the dots. A pending
-  // approval does not stop it — the agent still answers the guest while the
-  // decision waits.
-  const last = conversation.messages.at(-1);
-  const agentTyping = usePendingAgentReply(
-    last?.author === "tenant" && conversation.mode === "auto"
-      ? last.sentAt
-      : undefined,
-  );
+  // conversation — see `agentReplyOwedSince`, which the list's blue dot reads
+  // too, so the dots here and the pulse there start and stop together.
+  const agentTyping = usePendingAgentReply(agentReplyOwedSince(conversation));
 
   // Follow the conversation. A message that arrives below the fold — the
   // operator's own reply most of all — may as well not have been sent.

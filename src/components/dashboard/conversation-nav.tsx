@@ -1,7 +1,9 @@
 "use client";
 
+import * as React from "react";
 import {
   Bot,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleDot,
@@ -21,10 +23,20 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ActorDot } from "@/components/dashboard/actor-tag";
 
-import { agentWorkRunning, humanWorkPending } from "@/lib/domain/actors";
+import {
+  agentReplyOwedSince,
+  attentionStatus,
+  conversationMark,
+} from "@/lib/domain/actors";
+import { usePendingAgentReply } from "@/hooks/use-pending-agent-reply";
 import {
   CONVERSATION_SECTIONS,
   type Conversation,
@@ -182,6 +194,7 @@ export function ConversationNav({
   onModeChange,
   onDeleteChat,
 }: ConversationNavProps) {
+  const [closedOpen, setClosedOpen] = React.useState(false);
   return (
     <ScrollArea className="h-full">
       <nav
@@ -194,10 +207,97 @@ export function ConversationNav({
         className="flex flex-col gap-6 pt-[39px] pr-3 pb-5 pl-[21px]"
       >
         {CONVERSATION_SECTIONS.map((section) => {
+          // Bucketed by the same rule that colours the dot, so a row under
+          // Need Attention is always orange and an orange row is always here.
           const items = conversations.filter(
-            (c) => c.status === section.status,
+            (c) => attentionStatus(c) === section.status,
           );
           if (items.length === 0) return null;
+
+          const list = (
+              <ul className="mt-[11px] flex flex-col">
+                {items.map((conversation) => {
+                  const isSelected = conversation.id === selectedId;
+                  return (
+                    <li
+                      key={conversation.id}
+                      className="group/row relative"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelect(conversation.id)}
+                        aria-current={isSelected ? "true" : undefined}
+                        className={cn(
+                          "flex h-[41px] w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm transition-colors",
+                          "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                          isSelected ? "bg-muted" : "hover:bg-muted/60",
+                        )}
+                      >
+                        <span className="truncate">{conversation.title}</span>
+                        <RowMark conversation={conversation} />
+                      </button>
+                      <RowMenu
+                        conversation={conversation}
+                        onCloseTicket={onCloseTicket}
+                        onReopenTicket={onReopenTicket}
+                        onModeChange={onModeChange}
+                        onDeleteChat={onDeleteChat}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+          );
+
+          // Closed cases are history: folded away under a count, so the list
+          // leads with what still needs doing. Opens by itself when the case
+          // on screen is one of them, so the selected row is never hidden.
+          if (section.status === "closed") {
+            const open = closedOpen || items.some((c) => c.id === selectedId);
+            return (
+              <Collapsible
+                key={section.status}
+                open={open}
+                onOpenChange={setClosedOpen}
+                render={<section />}
+              >
+                <h2 className="text-sm leading-6 font-medium text-label">
+                  <CollapsibleTrigger className="group/closed flex w-full items-center gap-1.5 rounded-md px-2 text-left transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+                {(() => {
+                  const Icon = SECTION_ICON[section.status];
+                  return (
+                    <Icon
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        // Orange because somebody has to do something —
+                        // the same orange as every other "your move" mark on
+                        // the screen. Ongoing and Closed stay grey: they say
+                        // where a case is, not whose move it is.
+                      )}
+                    />
+                  );
+                })()}
+                {/* Clipped, not wrapped: a two-line "Need Attention" pushes
+                    the rows below it out of step with the other sections and
+                    turns a scannable list into a ragged one. The icon stays
+                    whole, so the bucket is still readable once the words
+                    are not. */}
+                <span className="truncate">{section.label}</span>
+
+                    <span className="text-timestamp tabular-nums">
+                      {items.length}
+                    </span>
+                    <ChevronRight
+                      aria-hidden
+                      className="ml-auto size-3.5 shrink-0 transition-transform duration-200 group-data-[panel-open]/closed:rotate-90 motion-reduce:transition-none"
+                    />
+                  </CollapsibleTrigger>
+                </h2>
+                <CollapsibleContent>{list}</CollapsibleContent>
+              </Collapsible>
+            );
+          }
 
           return (
             <section key={section.status}>
@@ -225,73 +325,35 @@ export function ConversationNav({
                     are not. */}
                 <span className="truncate">{section.label}</span>
               </h2>
-              <ul className="mt-[11px] flex flex-col">
-                {items.map((conversation) => {
-                  const isSelected = conversation.id === selectedId;
-                  // One dot, three readings, and the colour is the whole
-                  // point: orange means this row is waiting on a person,
-                  // blue means the agent has it. An unread conversation
-                  // nobody owes anything is blue and still — on auto the
-                  // agent is the one who will answer it.
-                  const needsPerson = humanWorkPending(conversation);
-                  const agentRunning = agentWorkRunning(conversation);
-                  const marked =
-                    needsPerson || agentRunning || conversation.unread;
-                  const markLabel = needsPerson
-                    ? "Waiting on you"
-                    : agentRunning
-                      ? "The agent is working on this"
-                      : "Unread messages";
-                  return (
-                    <li
-                      key={conversation.id}
-                      className="group/row relative"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelect(conversation.id)}
-                        aria-current={isSelected ? "true" : undefined}
-                        className={cn(
-                          "flex h-[41px] w-full items-center justify-between gap-2 rounded-md px-2 text-left text-sm transition-colors",
-                          "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                          isSelected ? "bg-muted" : "hover:bg-muted/60",
-                        )}
-                      >
-                        <span className="truncate">{conversation.title}</span>
-                        {marked && (
-                          <span
-                            // The dot and the menu button want the same
-                            // corner, so the dot gives way on hover rather
-                            // than the two of them sharing the space.
-                            className="flex shrink-0 items-center transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
-                          >
-                            <ActorDot
-                              actor={needsPerson ? "human" : "agent"}
-                              state={
-                                needsPerson || agentRunning
-                                  ? "running"
-                                  : "waiting"
-                              }
-                            />
-                            <span className="sr-only">{markLabel}</span>
-                          </span>
-                        )}
-                      </button>
-                      <RowMenu
-                        conversation={conversation}
-                        onCloseTicket={onCloseTicket}
-                        onReopenTicket={onReopenTicket}
-                        onModeChange={onModeChange}
-                        onDeleteChat={onDeleteChat}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
+              {list}
             </section>
           );
         })}
       </nav>
     </ScrollArea>
+  );
+}
+
+/**
+ * The dot at the end of a row: whose move the conversation is on.
+ *
+ * Its own component because whether the agent is replying right now depends
+ * on the clock, through the same hook that draws the typing dots in the
+ * thread, and a hook needs a component per row. The rule itself is
+ * `conversationMark`.
+ */
+function RowMark({ conversation }: { conversation: Conversation }) {
+  const replying = usePendingAgentReply(agentReplyOwedSince(conversation));
+  const mark = conversationMark(conversation, replying);
+  if (!mark) return null;
+  return (
+    <span
+      // The dot and the menu button want the same corner, so the dot gives
+      // way on hover rather than the two of them sharing the space.
+      className="flex shrink-0 items-center transition-opacity group-hover/row:opacity-0 group-has-data-popup-open/row:opacity-0"
+    >
+      <ActorDot actor={mark.actor} state={mark.state} />
+      <span className="sr-only">{mark.label}</span>
+    </span>
   );
 }
