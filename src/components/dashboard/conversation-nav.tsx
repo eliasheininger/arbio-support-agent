@@ -194,7 +194,25 @@ export function ConversationNav({
   onModeChange,
   onDeleteChat,
 }: ConversationNavProps) {
-  const [closedOpen, setClosedOpen] = React.useState(false);
+  // The Closed section opens by itself when the operator lands on a closed
+  // case, so its row is not hidden — once, on arriving, and from then on the
+  // header is theirs to fold. It used to be forced open for as long as a
+  // closed case was selected, and since the dashboard opens on the most
+  // recent case, which is often a closed one, the header did nothing at all.
+  const selectedIsClosed = conversations.some(
+    (c) => c.id === selectedId && attentionStatus(c) === "closed",
+  );
+  const [closedOpen, setClosedOpen] = React.useState(selectedIsClosed);
+  const [openedFor, setOpenedFor] = React.useState(
+    selectedIsClosed ? selectedId : undefined,
+  );
+  if (selectedIsClosed && openedFor !== selectedId) {
+    // Adjusting state while rendering, guarded so it runs once per arrival:
+    // the React-documented way to react to a prop change without an effect
+    // painting the folded state for a frame first.
+    setOpenedFor(selectedId);
+    setClosedOpen(true);
+  }
   return (
     <ScrollArea className="h-full">
       <nav
@@ -250,14 +268,13 @@ export function ConversationNav({
           );
 
           // Closed cases are history: folded away under a count, so the list
-          // leads with what still needs doing. Opens by itself when the case
-          // on screen is one of them, so the selected row is never hidden.
+          // leads with what still needs doing. See `closedOpen` for when it
+          // opens by itself.
           if (section.status === "closed") {
-            const open = closedOpen || items.some((c) => c.id === selectedId);
             return (
               <Collapsible
                 key={section.status}
-                open={open}
+                open={closedOpen}
                 onOpenChange={setClosedOpen}
                 render={<section />}
               >
@@ -285,7 +302,7 @@ export function ConversationNav({
                     are not. */}
                 <span className="truncate">{section.label}</span>
 
-                    <span className="text-timestamp tabular-nums">
+                    <span className="shrink-0 text-timestamp tabular-nums">
                       {items.length}
                     </span>
                     <ChevronRight
@@ -324,6 +341,11 @@ export function ConversationNav({
                     whole, so the bucket is still readable once the words
                     are not. */}
                 <span className="truncate">{section.label}</span>
+                {/* The same count the Closed heading carries, so every
+                    section says how big it is at a glance. */}
+                <span className="shrink-0 text-timestamp tabular-nums">
+                  {items.length}
+                </span>
               </h2>
               {list}
             </section>
