@@ -101,6 +101,11 @@ export function setStoredFile(messageId: string, stored: StoredFile) {
   return store().setStoredFile(messageId, stored);
 }
 
+/** Removes a conversation and all of its messages. Returns false if not found. */
+export function deleteConversation(id: string) {
+  return store().deleteConversation(id);
+}
+
 /**
  * Drops every message. For the simulator's reset button and for tests; refused
  * (ResetRefusedError) when the database is anything but the local stack.

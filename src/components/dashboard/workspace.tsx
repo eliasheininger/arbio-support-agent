@@ -14,6 +14,15 @@ import {
 
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
@@ -303,6 +312,12 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
     Record<string, { messages: Message[]; actions: ActiveAction[] }>
   >({});
 
+  // Optimistically hidden conversations while a DELETE request is in flight
+  // (or seeded conversations removed locally).
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
+  const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!event.metaKey && !event.ctrlKey) return;
@@ -326,38 +341,40 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
    */
   const merged = useMemo(
     () =>
-      conversations.map((conversation) => {
-        const outcome = outcomes[conversation.id];
-        const status = decisions[conversation.approval?.id ?? ""];
-        return {
-          ...conversation,
-          mode: modes[conversation.id] ?? conversation.mode,
-          messages: outcome
-            ? [
-                ...conversation.messages,
-                ...outcome.messages.filter(
-                  (local) => !alreadyStored(local, conversation.messages),
-                ),
-              ]
-            : conversation.messages,
-          activeActions: outcome
-            ? [...conversation.activeActions, ...outcome.actions]
-            : conversation.activeActions,
-          approval:
-            conversation.approval && status
-              ? { ...conversation.approval, status }
-              : conversation.approval,
-          closeSuggestion:
-            conversation.closeSuggestion &&
-            answeredClose[conversation.id] !== conversation.closeSuggestion.at
-              ? conversation.closeSuggestion
-              : undefined,
-        };
-      }),
-    [conversations, outcomes, decisions, modes, answeredClose],
+      conversations
+        .filter((conversation) => !deletedIds.has(conversation.id))
+        .map((conversation) => {
+          const outcome = outcomes[conversation.id];
+          const status = decisions[conversation.approval?.id ?? ""];
+          return {
+            ...conversation,
+            mode: modes[conversation.id] ?? conversation.mode,
+            messages: outcome
+              ? [
+                  ...conversation.messages,
+                  ...outcome.messages.filter(
+                    (local) => !alreadyStored(local, conversation.messages),
+                  ),
+                ]
+              : conversation.messages,
+            activeActions: outcome
+              ? [...conversation.activeActions, ...outcome.actions]
+              : conversation.activeActions,
+            approval:
+              conversation.approval && status
+                ? { ...conversation.approval, status }
+                : conversation.approval,
+            closeSuggestion:
+              conversation.closeSuggestion &&
+              answeredClose[conversation.id] !== conversation.closeSuggestion.at
+                ? conversation.closeSuggestion
+                : undefined,
+          };
+        }),
+    [conversations, deletedIds, outcomes, decisions, modes, answeredClose],
   );
 
-  const selected = useMemo(
+  const selected = useMemo<Conversation | undefined>(
     () => merged.find((c) => c.id === selectedId) ?? merged[0],
     [merged, selectedId],
   );
@@ -483,6 +500,7 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
    */
   const closeCase = useCallback(() => {
     const conversation = selected;
+    if (!conversation) return;
     answerClose(conversation);
     setModes((current) => ({ ...current, [conversation.id]: "auto" }));
     void postCase(conversation, { close: true, mode: "auto" }).then((ok) => {
@@ -499,6 +517,7 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
   /** "Hand back to agent": not finished, but the agent can carry it. */
   const handBackToAgent = useCallback(() => {
     const conversation = selected;
+    if (!conversation) return;
     answerClose(conversation);
     changeMode(conversation, "auto");
   }, [selected, answerClose, changeMode]);
@@ -528,15 +547,68 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
 
   /** "I've got it": the handover card goes, the conversation stays manual. */
   const acknowledgeHandover = useCallback(() => {
+    if (!selected) return;
     void postCase(selected, { acknowledgeHandover: true });
   }, [selected, postCase]);
 
   /** "Not yet": not finished, and it stays with the operator. */
   const dismissClose = useCallback(() => {
     const conversation = selected;
+    if (!conversation) return;
     answerClose(conversation);
     void postCase(conversation, { dismissClose: true });
   }, [selected, answerClose, postCase]);
+
+  const confirmDeleteChat = useCallback(async () => {
+    const target = pendingDelete;
+    if (!target) return;
+    setDeleting(true);
+
+    setDeletedIds((current) => new Set(current).add(target.id));
+    setPendingDelete(null);
+
+    if (!target.waId) {
+      setDeleting(false);
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `/api/conversations/${encodeURIComponent(target.id)}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok && response.status !== 404) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      setModes((current) => {
+        if (!(target.id in current)) return current;
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setOutcomes((current) => {
+        if (!(target.id in current)) return current;
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setAnsweredClose((current) => {
+        if (!(target.id in current)) return current;
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+    } catch (cause) {
+      console.error("[dashboard] deleting the chat failed", cause);
+      setDeletedIds((current) => {
+        const next = new Set(current);
+        next.delete(target.id);
+        return next;
+      });
+    } finally {
+      setDeleting(false);
+    }
+  }, [pendingDelete]);
 
   const setMessageStatus = useCallback(
     (
@@ -571,6 +643,7 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
   const sendMessage = useCallback(
     (body: string) => {
       const conversation = selected;
+      if (!conversation) return;
       const sentAt = localTimestamp();
       const messageId = `operator-${sentAt}-${body.length}`;
 
@@ -619,79 +692,144 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
   );
 
   return (
-    <ResizablePanelGroup
-      orientation="horizontal"
-      className="h-full bg-background"
-    >
-      {navOpen && (
-        <>
-          <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
-            <ConversationNav
-              conversations={merged}
-              selectedId={selected.id}
-              onSelect={setSelectedId}
-              onCloseTicket={closeTicket}
-              onReopenTicket={reopenTicket}
-              onModeChange={changeMode}
-            />
-          </ResizablePanel>
-          <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
-        </>
-      )}
-
-      <ResizablePanel minSize="40%">
-        {/* When a side pane closes, keep its gutter so the card keeps the
-            same inset it has at the top and bottom. */}
-        <div
-          className={cn(
-            "h-full py-5",
-            !navOpen && "pl-5",
-            !contextOpen && "pr-5",
-          )}
-        >
-          <ChatPanel
-            conversation={selected}
-            onApprove={(id) => decideApproval(id, "approved")}
-            onDecline={(id) => decideApproval(id, "declined")}
-            onSend={sendMessage}
-            onModeChange={(mode) => changeMode(selected, mode)}
-            onCloseCase={closeCase}
-            onHandBack={handBackToAgent}
-            onDismissClose={dismissClose}
-            onAcknowledgeHandover={acknowledgeHandover}
-            headerStart={
-              <PaneToggle
-                side="left"
-                open={navOpen}
-                onToggle={toggleNav}
-                className="-ml-1"
+    <>
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="h-full bg-background"
+      >
+        {navOpen && (
+          <>
+            <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
+              <ConversationNav
+                conversations={merged}
+                selectedId={selected?.id}
+                onSelect={setSelectedId}
+                onCloseTicket={closeTicket}
+                onReopenTicket={reopenTicket}
+                onModeChange={changeMode}
+                onDeleteChat={setPendingDelete}
               />
-            }
-            headerEnd={
-              <PaneToggle
-                side="right"
-                open={contextOpen}
-                onToggle={toggleContext}
-                className="-mr-1"
-              />
-            }
-          />
-        </div>
-      </ResizablePanel>
+            </ResizablePanel>
+            <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
+          </>
+        )}
 
-      {contextOpen && (
-        <>
-          <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
-          <ResizablePanel defaultSize="24%" minSize="18%" maxSize="36%">
-            <ContextPanel
-              conversation={selected}
-              onCompleteAction={completeAction}
-              onTakeOverAction={takeOverAction}
-            />
-          </ResizablePanel>
-        </>
-      )}
-    </ResizablePanelGroup>
+        <ResizablePanel minSize="40%">
+          {/* When a side pane closes, keep its gutter so the card keeps the
+              same inset it has at the top and bottom. */}
+          <div
+            className={cn(
+              "h-full py-5",
+              !navOpen && "pl-5",
+              !contextOpen && "pr-5",
+            )}
+          >
+            {selected ? (
+              <ChatPanel
+                conversation={selected}
+                onApprove={(id) => decideApproval(id, "approved")}
+                onDecline={(id) => decideApproval(id, "declined")}
+                onSend={sendMessage}
+                onModeChange={(mode) => changeMode(selected, mode)}
+                onCloseCase={closeCase}
+                onHandBack={handBackToAgent}
+                onDismissClose={dismissClose}
+                onAcknowledgeHandover={acknowledgeHandover}
+                onDeleteChat={() => setPendingDelete(selected)}
+                headerStart={
+                  <PaneToggle
+                    side="left"
+                    open={navOpen}
+                    onToggle={toggleNav}
+                    className="-ml-1"
+                  />
+                }
+                headerEnd={
+                  <PaneToggle
+                    side="right"
+                    open={contextOpen}
+                    onToggle={toggleContext}
+                    className="-mr-1"
+                  />
+                }
+              />
+            ) : (
+              <div className="relative flex h-full flex-col items-center justify-center rounded-md border border-border bg-card px-6 text-center">
+                <div className="absolute inset-x-0 top-0 flex items-center px-6 pt-4">
+                  <PaneToggle
+                    side="left"
+                    open={navOpen}
+                    onToggle={toggleNav}
+                    className="-ml-1"
+                  />
+                  <div className="ml-auto">
+                    <PaneToggle
+                      side="right"
+                      open={contextOpen}
+                      onToggle={toggleContext}
+                      className="-mr-1"
+                    />
+                  </div>
+                </div>
+                <p className="text-sm font-medium text-foreground">
+                  No conversations
+                </p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  New WhatsApp chats will appear here automatically.
+                </p>
+              </div>
+            )}
+          </div>
+        </ResizablePanel>
+
+        {contextOpen && (
+          <>
+            <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
+            <ResizablePanel defaultSize="24%" minSize="18%" maxSize="36%">
+              {selected ? (
+                <ContextPanel
+                  conversation={selected}
+                  onCompleteAction={completeAction}
+                  onTakeOverAction={takeOverAction}
+                />
+              ) : null}
+            </ResizablePanel>
+          </>
+        )}
+      </ResizablePanelGroup>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete chat?</DialogTitle>
+            <DialogDescription>
+              This permanently deletes{" "}
+              <span className="font-medium text-foreground">
+                {pendingDelete?.title}
+              </span>
+              , including its messages and case history. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={deleting} />}>
+              Cancel
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void confirmDeleteChat()}
+            >
+              Delete chat
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

@@ -9,6 +9,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   RotateCcw,
+  Trash2,
   UserRound,
 } from "lucide-react";
 import { cn } from "cn";
@@ -44,12 +45,13 @@ const SECTION_ICON: Record<ConversationStatus, typeof CircleDot> = {
 
 interface ConversationNavProps {
   conversations: Conversation[];
-  selectedId: string;
+  selectedId?: string;
   onSelect: (id: string) => void;
   /** Row-menu actions. Each one acts on the row, not on the open thread. */
   onCloseTicket: (conversation: Conversation) => void;
   onReopenTicket: (conversation: Conversation) => void;
   onModeChange: (conversation: Conversation, mode: ConversationMode) => void;
+  onDeleteChat: (conversation: Conversation) => void;
 }
 
 /**
@@ -65,11 +67,13 @@ function RowMenu({
   onCloseTicket,
   onReopenTicket,
   onModeChange,
+  onDeleteChat,
 }: {
   conversation: Conversation;
   onCloseTicket: (conversation: Conversation) => void;
   onReopenTicket: (conversation: Conversation) => void;
   onModeChange: (conversation: Conversation, mode: ConversationMode) => void;
+  onDeleteChat: (conversation: Conversation) => void;
 }) {
   const closed = conversation.status === "closed";
   const manual = conversation.mode === "manual";
@@ -150,6 +154,16 @@ function RowMenu({
           <MessageSquare />
           Open in WhatsApp
         </DropdownMenuItem>
+
+        <DropdownMenuSeparator />
+
+        <DropdownMenuItem
+          variant="destructive"
+          onClick={() => onDeleteChat(conversation)}
+        >
+          <Trash2 />
+          Delete chat
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -166,6 +180,7 @@ export function ConversationNav({
   onCloseTicket,
   onReopenTicket,
   onModeChange,
+  onDeleteChat,
 }: ConversationNavProps) {
   return (
     <ScrollArea className="h-full">
@@ -267,6 +282,7 @@ export function ConversationNav({
                         onCloseTicket={onCloseTicket}
                         onReopenTicket={onReopenTicket}
                         onModeChange={onModeChange}
+                        onDeleteChat={onDeleteChat}
                       />
                     </li>
                   );

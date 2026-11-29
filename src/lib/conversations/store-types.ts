@@ -62,6 +62,9 @@ export interface ConversationStore {
   /** Stores where the photo of a message was saved, or why it was not. */
   setStoredFile(messageId: string, stored: StoredFile): Promise<void>;
 
+  /** Removes a conversation and all of its messages. Returns false if not found. */
+  deleteConversation(id: string): Promise<boolean>;
+
   /** Drops every message. Refused for any database but the local stack. */
   reset(): Promise<void>;
 }

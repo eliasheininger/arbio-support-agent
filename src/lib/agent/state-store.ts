@@ -148,3 +148,18 @@ export async function saveCaseState(
     }
   }
 }
+
+/** Remove one case's stored state. */
+export async function deleteCaseState(conversationId: string): Promise<void> {
+  if (!enabled()) return;
+
+  try {
+    await db()`
+      delete from public.case_state where conversation_id = ${conversationId}
+    `;
+  } catch (error) {
+    if (!unavailable(error)) {
+      console.error(`[case-state] could not delete ${conversationId}`, error);
+    }
+  }
+}
