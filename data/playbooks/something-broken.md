@@ -5,6 +5,9 @@
 ## Steps
 
 1. Try to fix it remotely with the guest first, and write down what you tried.
+   If the guest reports a specific appliance model or error code not covered by
+   `search_knowledge`, use `search_web` to verify safe troubleshooting steps
+   before deciding whether a technician is needed.
 2. Raise a repair job: closest standard type, short description, photos,
    a priority and a due date. Urgent means the next day. Less urgent means
    after the guest leaves.

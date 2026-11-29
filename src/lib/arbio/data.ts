@@ -42,6 +42,9 @@ export interface Property {
   parent?: string | null;
   city?: string;
   country?: string;
+  profile?: {
+    address?: { publicAddress?: string | null } | null;
+  } | null;
   nearby?: unknown;
   houseRules?: unknown;
   accessInfo?: {

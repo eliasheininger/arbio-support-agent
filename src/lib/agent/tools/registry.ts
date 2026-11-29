@@ -21,6 +21,11 @@ import {
   getUnit,
   searchKnowledge,
 } from "@/lib/arbio/queries";
+import {
+  searchWeb,
+  tavilyConfigured,
+  type SearchTopic,
+} from "@/lib/search/tavily";
 
 import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
 import {
@@ -179,7 +184,7 @@ const findBooking: ToolDefinition = {
 const getApartment: ToolDefinition = {
   name: "get_apartment",
   description:
-    "Details of the apartment: type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
+    "Details of the apartment: street, postal code and city, type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -340,6 +345,75 @@ const searchKnowledgeBase: ToolDefinition = {
             note: "Nothing in the knowledge base covers this. Do not invent an answer.",
           },
     );
+  },
+};
+
+const searchWebTool: ToolDefinition = {
+  name: "search_web",
+  description:
+    "Search the live web (via Tavily) for external facts that are NOT in Arbio's internal data. Use it only after checking internal tools (get_apartment, search_knowledge, find_team_or_vendor) when you need: (1) manufacturer troubleshooting steps or safety guidance for an appliance/router/lock error code (e.g. 'Vaillant boiler F.28', 'FRITZ!Box blinking DSL'), (2) live ISP or utility outage reports for the apartment's postal code/district, (3) real nearby places required by a playbook or guest workaround (nearest parking garage when full, nearby café with Wi-Fi during a quick clean or outage, nearby laundromat, weekend pharmacy / Notdienstapotheke, or nearby hotel), or (4) fallback local 24h services when no contracted vendor is available. Never use this for internal Arbio policies, bookings, door codes, or Wi-Fi passwords, and never delay 112/110 emergency instructions to search. Finding a local vendor or hotel is research only — dispatching or offering reimbursement still requires approval.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description:
+          "Specific search query, including appliance model/error code or the address from get_apartment. Never put a guest's name, phone number, booking or any code in it.",
+      },
+      topic: {
+        type: "string",
+        enum: ["general", "news"],
+        description:
+          "Use 'news' for live ISP/utility outages; 'general' for manuals, error codes, and nearby places.",
+      },
+    },
+    required: ["query"],
+  },
+  describe(args, outcome) {
+    const query = asString(args.query);
+    const out = outputRecord(outcome);
+    let description = query ? `"${query}"` : undefined;
+    if (out) {
+      if (typeof out.error === "string") {
+        description = out.error;
+      } else if (out.configured === false) {
+        description = "Web search not configured";
+      } else if (Array.isArray(out.results)) {
+        const count =
+          out.results.length > 0
+            ? plural(out.results.length, "result")
+            : "no results";
+        description = query ? `"${query}" · ${count}` : count;
+      }
+    }
+    return {
+      runningTitle: "Searching the web",
+      doneTitle: "Searched the web",
+      description,
+    };
+  },
+  async execute(args) {
+    const query = asString(args.query);
+    if (!query) return result({ error: "query is required" });
+
+    if (!tavilyConfigured()) {
+      return result({
+        configured: false,
+        results: [],
+        note: "Web search is not configured (TAVILY_API_KEY is not set). Answer from internal tools or hand over to a colleague rather than guessing.",
+      });
+    }
+
+    const topic: SearchTopic = args.topic === "news" ? "news" : "general";
+    const outcome = await searchWeb(query, { topic, maxResults: 5 });
+    if (!outcome.ok) return result({ error: outcome.error });
+
+    return result({
+      query,
+      ...(outcome.answer ? { answer: outcome.answer } : {}),
+      results: outcome.results,
+    });
   },
 };
 
@@ -1063,6 +1137,7 @@ export const TOOLS: ToolDefinition[] = [
   getApartment,
   getBuilding,
   searchKnowledgeBase,
+  searchWebTool,
   getScheduledWork,
   getLockStatus,
   findTeam,
