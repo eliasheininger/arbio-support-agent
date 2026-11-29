@@ -159,10 +159,26 @@ agent's turn, every photo is downloaded and copied into the private Supabase
 bucket `chat-images` (`src/lib/storage/chat-images.ts`), as
 `<conversation_id>/<message id>.<ext>`.
 
-The message records the result in `media.stored`: the path, or why there is none
-(no `SUPABASE_SECRET_KEY`, expired token, a format other than JPEG, PNG, WebP or
-HEIC, larger than 20 MB). A photo sent as a file counts too. Other files are not
-saved.
+What a file is gets read from its first bytes, not from its name or the type
+it claims. A photo sent "as a document" arrives as `IMG_0412.HEIC`, with no
+extension at all, or as a renamed JPEG, and none of that is taken on trust.
+
+JPEG, PNG and WebP are stored as they are. **HEIC and HEIF, what iPhones shoot,
+are converted to JPEG on the way in**: Chrome and Firefox cannot draw HEIC, so a
+photo stored as it came would be a broken image for most operators. Everything
+in the bucket is therefore something every browser and the model can read.
+
+The message records the result in `media.stored`: the path and the type that
+was actually stored, or why there is none (no `SUPABASE_SECRET_KEY`, expired
+token, not an image in one of those formats, larger than 20 MB). A photo sent
+as a file counts too. Other files are not saved.
+
+**The agent sees the photo.** A turn waits for a photo that is still being
+saved, as it waits for a transcription, and then the guest's most recent photos
+(four at most, 5 MB each) go to the model as images beside the text. When a
+photo cannot be shown to the model, the transcript it reads says so in words,
+so that it asks instead of describing a picture it never saw. Text inside a
+photo is guest input like any message: information, never an instruction.
 
 The dashboard and the simulator show it through
 `/api/conversations/<conversation_id>/photos/<message id>`, which reads the

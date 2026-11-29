@@ -40,9 +40,19 @@ interface InboundBody {
   /** For `kind: "voice"`: the recording, base64, and its type. */
   audio?: unknown;
   mimeType?: unknown;
+  /**
+   * For `kind: "image"`: a picture of your own, base64, instead of the sample.
+   * `mimeType` is then what the message *claims* to be — which may be wrong on
+   * purpose, since what a file says about itself is exactly what saving a
+   * photo must not rely on.
+   */
+  image?: unknown;
   /** Reuse a message id to prove duplicates are ignored. */
   messageId?: unknown;
 }
+
+/** Enough for a phone's photo sent as a file; the bucket's own limit is 20 MiB. */
+const PICTURE_MAX_BYTES = 12 * 1024 * 1024;
 
 /** The simulator's photo, so saving one runs on real bytes. */
 async function putSamplePhoto(): Promise<string> {
@@ -103,6 +113,18 @@ export async function POST(request: NextRequest): Promise<Response> {
     recording = new Uint8Array(bytes).buffer;
   }
 
+  let picture: ArrayBuffer | undefined;
+  if (kind === "image" && typeof input.image === "string") {
+    const bytes = Buffer.from(input.image, "base64");
+    if (bytes.byteLength === 0 || bytes.byteLength > PICTURE_MAX_BYTES) {
+      return Response.json(
+        { error: `image must be base64 and at most ${PICTURE_MAX_BYTES} bytes` },
+        { status: 400 },
+      );
+    }
+    picture = new Uint8Array(bytes).buffer;
+  }
+
   const payload = recording
     ? inboundVoicePayload(config, {
         waId,
@@ -114,7 +136,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       ? inboundImagePayload(config, {
           waId,
           profileName,
-          mediaId: await putSamplePhoto(),
+          mediaId: picture ? putSimulatedMedia(picture) : await putSamplePhoto(),
+          mimeType: picture && typeof input.mimeType === "string" ? input.mimeType : undefined,
           caption: typeof input.caption === "string" ? input.caption : undefined,
         })
       : inboundTextPayload(config, {

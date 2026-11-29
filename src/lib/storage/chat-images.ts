@@ -9,20 +9,84 @@
  * on size and type are enforced by Supabase as well.
  */
 
-import { setStoredFile } from "@/lib/conversations/store";
+import convertHeic from "heic-convert";
+
+import { getConversation, setStoredFile } from "@/lib/conversations/store";
 import type { Message, StoredFile } from "@/lib/conversations/types";
 import { fetchMedia } from "@/lib/whatsapp";
 
 export const CHAT_IMAGES_BUCKET = "chat-images";
 
-/** What the bucket accepts, and the file extension each type gets. */
+/**
+ * What ends up in the bucket, and the file extension each type gets.
+ *
+ * Three formats, because those are the ones every browser draws and the model
+ * reads. Anything else a phone produces is converted to one of them on the way
+ * in — see `readable` — rather than stored as it came and left for each
+ * reader to fail on separately.
+ */
 const EXTENSIONS: Readonly<Record<string, string>> = {
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
-  "image/heic": "heic",
-  "image/heif": "heif",
 };
+
+/** Older photos were stored as they arrived. Still served, as what they are. */
+const LEGACY_TYPES: ReadonlySet<string> = new Set(["image/heic", "image/heif"]);
+
+/** `ftyp` brands of HEIC and HEIF files, the format iPhones shoot in. */
+const HEIF_BRANDS: ReadonlySet<string> = new Set([
+  "heic", "heix", "heim", "heis", "hevc", "hevx", "hevm", "hevs", "mif1", "msf1", "heif",
+]);
+
+function ascii(bytes: Uint8Array, start: number, end: number): string {
+  return String.fromCharCode(...bytes.subarray(start, end));
+}
+
+/**
+ * What the file is, read from its first bytes.
+ *
+ * The name and the declared type come from the sender. A photo sent "as a
+ * document" arrives as `IMG_0412.HEIC`, or with no extension at all, or as a
+ * JPEG that was renamed; what was said about the file decides nothing here.
+ */
+function sniff(data: ArrayBuffer): string | undefined {
+  const bytes = new Uint8Array(data, 0, Math.min(data.byteLength, 16));
+  if (bytes.length < 12) return undefined;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (ascii(bytes, 1, 4) === "PNG" && bytes[0] === 0x89) return "image/png";
+  if (ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WEBP") return "image/webp";
+  if (ascii(bytes, 4, 8) === "ftyp" && HEIF_BRANDS.has(ascii(bytes, 8, 12))) return "image/heic";
+  return undefined;
+}
+
+/** JPEG at a quality nobody can tell from the original on a support screen. */
+const HEIC_JPEG_QUALITY = 0.9;
+
+/**
+ * The photo in a format everything downstream can read, or why there is none.
+ *
+ * HEIC is decoded here because nothing after this point can do it: Chrome and
+ * Firefox draw a broken image, and an operator who cannot see the leak is no
+ * better off than one who was never sent the photo.
+ */
+async function readable(
+  data: ArrayBuffer,
+): Promise<{ data: ArrayBuffer; contentType: string } | { error: string }> {
+  const type = sniff(data);
+  if (!type) return { error: "the file is not a JPEG, PNG, WebP or HEIC image" };
+  if (type !== "image/heic") return { data, contentType: type };
+  try {
+    const jpeg = await convertHeic({
+      buffer: new Uint8Array(data),
+      format: "JPEG",
+      quality: HEIC_JPEG_QUALITY,
+    });
+    return { data: jpeg, contentType: "image/jpeg" };
+  } catch (cause) {
+    return { error: `the HEIC image could not be decoded: ${String(cause)}` };
+  }
+}
 
 const DOWNLOAD_TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 30_000;
@@ -47,9 +111,24 @@ function baseType(mimeType: string): string {
   return mimeType.split(";")[0].trim().toLowerCase();
 }
 
-/** A photo, however it was sent: as a picture or as a file. */
+/** A photo by its own account: sent as a picture, or as a file named like one. */
 function isImage(message: Message): boolean {
   return message.kind === "media" && baseType(message.media?.mimeType ?? "").startsWith("image/");
+}
+
+/**
+ * A file that says nothing about itself: no type, and not a voice message.
+ *
+ * Worth a look, because a photo sent "as a document" can arrive without an
+ * extension. What it is gets decided by its bytes; if it is not a picture
+ * nothing is recorded, since nobody ever claimed it was one.
+ */
+function isUnlabelled(message: Message): boolean {
+  return (
+    message.kind === "media" &&
+    !message.media?.mimeType &&
+    !message.media?.transcription
+  );
 }
 
 function objectUrl(config: StorageConfig, bucket: string, path: string): string {
@@ -109,35 +188,36 @@ class UploadError extends Error {
   }
 }
 
-async function store(message: Message): Promise<StoredFile> {
+/** Undefined when the file turned out not to be a picture and never said it was. */
+async function store(message: Message): Promise<StoredFile | undefined> {
   const failed = (error: string): StoredFile => ({ state: "failed", error });
 
   const config = storageConfig();
   if (!config) return failed("SUPABASE_URL or SUPABASE_SECRET_KEY is not set");
 
-  const contentType = baseType(message.media?.mimeType ?? "");
-  const extension = EXTENSIONS[contentType];
-  if (!extension) return failed(`unsupported image format ${contentType}`);
-
   const media = await fetchMedia(message);
   if (!media.ok) return failed(media.error);
 
+  const photo = await readable(media.data);
+  if ("error" in photo) return isImage(message) ? failed(photo.error) : undefined;
+
   // Only our own ids go into the path. The tenant chooses the file name.
-  const path = `${message.conversationId}/${message.id}.${extension}`;
-  await upload(config, path, media.data, contentType);
-  return { state: "saved", bucket: CHAT_IMAGES_BUCKET, path };
+  const path = `${message.conversationId}/${message.id}.${EXTENSIONS[photo.contentType]}`;
+  await upload(config, path, photo.data, photo.contentType);
+  return { state: "saved", bucket: CHAT_IMAGES_BUCKET, path, contentType: photo.contentType };
 }
 
 /** Saves the photo of an inbound message, if it is one. Never throws. */
 export async function saveIfImage(message: Message): Promise<void> {
-  if (!isImage(message)) return;
+  if (!isImage(message) && !isUnlabelled(message)) return;
 
-  let outcome: StoredFile;
+  let outcome: StoredFile | undefined;
   try {
     outcome = await store(message);
   } catch (cause) {
     outcome = { state: "failed", error: String(cause) };
   }
+  if (!outcome) return;
 
   if (outcome.state === "failed") {
     console.error(`[storage] photo of ${message.id} not saved: ${outcome.error}`);
@@ -149,16 +229,77 @@ export async function saveIfImage(message: Message): Promise<void> {
   }
 }
 
+/**
+ * The type of the object in the bucket. Recorded when it was saved; for photos
+ * from before that, the declared type, checked again because the browser is
+ * told to trust it.
+ */
+function storedType(message: Message): string | undefined {
+  const stored = message.media?.stored;
+  if (stored?.state !== "saved") return undefined;
+  const type = stored.contentType ?? baseType(message.media?.mimeType ?? "");
+  return EXTENSIONS[type] || LEGACY_TYPES.has(type) ? type : undefined;
+}
+
+/** How long a turn waits for a photo that is still being saved. */
+const PHOTO_WAIT_MS = 25_000;
+const PHOTO_POLL_MS = 400;
+
+/**
+ * Resolves once no recent photo in the conversation is still on its way into
+ * the bucket.
+ *
+ * The agent answers a photo by looking at it, and saving runs beside the turn
+ * rather than before it. Without this the turn wins the race almost every
+ * time and the model is told a photo exists that it then cannot see. Bounded,
+ * like the wait for a transcription: a save that hangs must not hold the reply.
+ */
+export async function waitForPhotos(conversationId: string): Promise<void> {
+  const deadline = Date.now() + PHOTO_WAIT_MS;
+  while (Date.now() < deadline) {
+    const conversation = await getConversation(conversationId);
+    const waiting = conversation?.messages.some(
+      (message) =>
+        message.direction === "inbound" &&
+        isImage(message) &&
+        message.media?.stored === undefined &&
+        Date.now() - new Date(message.createdAt).getTime() < PHOTO_WAIT_MS,
+    );
+    if (!waiting) return;
+    await new Promise((resolve) => setTimeout(resolve, PHOTO_POLL_MS));
+  }
+}
+
+/**
+ * A saved photo as bytes, for the model. Undefined when there is none, when it
+ * is larger than `limit`, or when it cannot be read — the caller says so to
+ * the model rather than failing the turn over a picture.
+ */
+export async function loadPhotoBytes(
+  message: Message,
+  limit: number,
+): Promise<{ data: Buffer; contentType: string } | undefined> {
+  try {
+    const photo = await loadPhoto(message);
+    if (!photo) return undefined;
+    const data = Buffer.from(await new Response(photo.body).arrayBuffer());
+    return data.byteLength > 0 && data.byteLength <= limit
+      ? { data, contentType: photo.contentType }
+      : undefined;
+  } catch (cause) {
+    console.error(`[storage] photo of ${message.id} could not be read for the agent:`, cause);
+    return undefined;
+  }
+}
+
 /** The saved photo of a message. Undefined when there is none; throws when it cannot be read. */
 export async function loadPhoto(
   message: Message,
 ): Promise<{ body: ReadableStream<Uint8Array>; contentType: string } | undefined> {
   const stored = message.media?.stored;
   if (stored?.state !== "saved") return undefined;
-  // The declared type was checked when the photo was saved. Checked again here,
-  // because the browser is told to trust it.
-  const contentType = baseType(message.media?.mimeType ?? "");
-  if (!EXTENSIONS[contentType]) return undefined;
+  const contentType = storedType(message);
+  if (!contentType) return undefined;
 
   const config = storageConfig();
   if (!config) throw new Error("SUPABASE_URL or SUPABASE_SECRET_KEY is not set");

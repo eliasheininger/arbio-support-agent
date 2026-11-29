@@ -81,7 +81,7 @@ function rememberBooking(context: ToolContext, output: unknown): void {
 export async function runAgentTurn(
   conversation: Conversation,
 ): Promise<AgentTurn> {
-  const contents: Content[] = openingContents(conversation);
+  const contents: Content[] = await openingContents(conversation);
   const context: ToolContext = {
     conversationId: conversation.id,
     waId: conversation.waId,

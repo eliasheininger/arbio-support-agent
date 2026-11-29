@@ -12,12 +12,14 @@ import {
   type Content,
   type FunctionDeclaration,
   type GenerateContentResponse,
+  type Part,
   type Schema,
 } from "@google/genai";
 
 import { functionDeclarations } from "./tools/registry";
 
 import type { Conversation, Message } from "@/lib/conversations/types";
+import { loadPhotoBytes } from "@/lib/storage/chat-images";
 import { isReaction } from "@/lib/whatsapp/normalize";
 
 import { SYSTEM_PROMPT } from "./prompt";
@@ -37,6 +39,19 @@ const HISTORY_LIMIT = 40;
  * acknowledgement.
  */
 const REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * How many photos the model is shown, newest first. A guest documenting a leak
+ * sends three or four; a thread with twenty should not put twenty images into
+ * every later turn.
+ */
+const PHOTO_LIMIT = 4;
+
+/** Per photo. WhatsApp's own are a few hundred kilobytes; this is for files. */
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+
+/** A photo ready to hand to the model. */
+type Photo = { mimeType: string; data: string };
 
 export function geminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY);
@@ -71,20 +86,35 @@ function voiceText(message: Message): string {
   );
 }
 
-/** What the model reads for one message. Media arrives as a description only. */
-function messageText(message: Message): string | undefined {
+/** Sent as a picture, or saved as one whatever it called itself. */
+function isPhoto(message: Message): boolean {
+  return (
+    message.media?.stored?.state === "saved" ||
+    Boolean(message.media?.mimeType?.startsWith("image/"))
+  );
+}
+
+/**
+ * What the model reads for one message.
+ *
+ * A photo is described here and, when `attached`, follows as the image itself.
+ * When it does not follow, the text says so in as many words: a model told
+ * only "the guest sent a photo" answers as if it had seen one, and what it
+ * then says about the leak is invented.
+ */
+function messageText(message: Message, attached = false): string | undefined {
   switch (message.kind) {
     case "text":
       return message.text;
     case "media": {
       if (message.media?.transcription) return voiceText(message);
-      const what = message.media?.mimeType?.startsWith("image/")
-        ? "a photo"
-        : "a file";
       const caption = message.media?.caption;
-      return caption
-        ? `[The guest sent ${what} with the caption: ${caption}]`
-        : `[The guest sent ${what}]`;
+      const captioned = caption ? ` with the caption: ${caption}` : "";
+      if (!isPhoto(message)) return `[The guest sent a file${captioned}]`;
+      return attached
+        ? `[The guest sent a photo${captioned}. It is attached: look at it]`
+        : `[The guest sent a photo${captioned}. You cannot see this one, so do not ` +
+            "describe it or assume what it shows; ask the guest if it matters]";
     }
     case "location": {
       const place = [message.location?.name, message.location?.address]
@@ -105,22 +135,30 @@ function messageText(message: Message): string | undefined {
  * that never left (failed sends) are skipped: the tenant never saw them.
  * Consecutive messages from one side are merged into a single turn.
  */
-export function toContents(conversation: Conversation): Content[] {
+export function toContents(
+  conversation: Conversation,
+  photos: ReadonlyMap<string, Photo> = new Map(),
+): Content[] {
   const contents: Content[] = [];
 
   for (const message of conversation.messages.slice(-HISTORY_LIMIT)) {
     if (message.direction === "outbound" && message.status === "failed")
       continue;
     if (isReaction(message)) continue;
-    const text = messageText(message);
+    const photo = photos.get(message.id);
+    const text = messageText(message, photo !== undefined);
     if (!text) continue;
+
+    // The words first, then the picture they announce.
+    const parts: Part[] = [{ text }];
+    if (photo) parts.push({ inlineData: photo });
 
     const role = message.direction === "inbound" ? "user" : "model";
     const previous = contents.at(-1);
     if (previous?.role === role) {
-      previous.parts!.push({ text });
+      previous.parts!.push(...parts);
     } else {
-      contents.push({ role, parts: [{ text }] });
+      contents.push({ role, parts });
     }
   }
 
@@ -187,9 +225,38 @@ export async function callModel(
   });
 }
 
+/**
+ * The guest's most recent photos, as the model takes them.
+ *
+ * Read from our own bucket rather than from the provider: by the time a turn
+ * runs the photo is saved there, already converted to something the model
+ * reads, and the provider's copy may need another login or be gone.
+ */
+async function loadPhotos(conversation: Conversation): Promise<Map<string, Photo>> {
+  const recent = conversation.messages
+    .slice(-HISTORY_LIMIT)
+    .filter(
+      (message) =>
+        message.direction === "inbound" &&
+        message.kind === "media" &&
+        message.media?.stored?.state === "saved",
+    )
+    .slice(-PHOTO_LIMIT);
+
+  const loaded = await Promise.all(
+    recent.map(async (message) => {
+      const photo = await loadPhotoBytes(message, PHOTO_MAX_BYTES);
+      return photo
+        ? ([message.id, { mimeType: photo.contentType, data: photo.data.toString("base64") }] as const)
+        : undefined;
+    }),
+  );
+  return new Map(loaded.filter((entry) => entry !== undefined));
+}
+
 /** The first turn's contents, or throws if there is nothing to answer. */
-export function openingContents(conversation: Conversation): Content[] {
-  const contents = toContents(conversation);
+export async function openingContents(conversation: Conversation): Promise<Content[]> {
+  const contents = toContents(conversation, await loadPhotos(conversation));
   if (contents.at(-1)?.role !== "user") {
     throw new Error(
       "nothing to reply to: the last message is not from the tenant",

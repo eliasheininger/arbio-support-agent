@@ -19,6 +19,7 @@
 import { getConversation } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { waitForTranscriptions } from "@/lib/speech/transcribe";
+import { waitForPhotos } from "@/lib/storage/chat-images";
 import { sendText } from "@/lib/whatsapp";
 import { isReaction } from "@/lib/whatsapp/normalize";
 
@@ -75,6 +76,9 @@ export async function handleInboundMessage(
   // The turn for the newest message answers for all of them, so it must not
   // start while one is still unreadable.
   await waitForTranscriptions(conversation.id);
+  // The same for a photo: the turn looks at it, and it is saved beside the
+  // turn rather than before it.
+  await waitForPhotos(conversation.id);
 
   if (message.media?.transcription?.state === "failed") {
     // Nobody knows what the guest said, and it may be urgent.
