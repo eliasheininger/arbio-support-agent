@@ -42,7 +42,13 @@ export async function POST(request: NextRequest): Promise<Response> {
   await ensureStateLoaded();
 
   const approvalId = typeof body.approvalId === "string" ? body.approvalId : "";
-  const decision = body.decision === "declined" ? "declined" : "approved";
+  if (body.decision !== "approved" && body.decision !== "declined") {
+    return Response.json(
+      { error: 'decision must be "approved" or "declined"' },
+      { status: 400 },
+    );
+  }
+  const decision = body.decision;
 
   if (!approvalId) {
     return Response.json({ error: "approvalId is required" }, { status: 400 });

@@ -15,6 +15,7 @@ import {
   findReservationsByPhone,
   getJobsForUnit,
   getLocksForUnit,
+  getPersonContact,
   getPropertyForUnit,
   getUnit,
   searchKnowledge,
@@ -91,17 +92,42 @@ function contactFor(
   name: string,
   channel: "phone" | "email",
 ): string | undefined {
-  const person = findPeople(name, 1)[0];
-  const contacts = (person?.contacts ?? []) as {
-    type?: string;
-    value?: string;
-  }[];
-  return contacts.find((contact) => contact.type === channel)?.value;
+  return getPersonContact(name, channel);
 }
 
-/** Most tools act on the flat the guest is staying in. */
-function unitIdFrom(args: Record<string, unknown>, context: ToolContext) {
-  return asString(args.unitId) || context.unitId || "";
+/**
+ * Resolves which unit a read tool may inspect.
+ *
+ * Tenant messages are untrusted input, so a model-supplied `unitId` is only
+ * accepted if it matches the conversation's bound unit or belongs to a
+ * reservation for this WhatsApp number.
+ */
+function authorizedUnitId(
+  args: Record<string, unknown>,
+  context: ToolContext,
+): { ok: true; unitId: string } | { ok: false; error: string } {
+  const requested = asString(args.unitId);
+  if (!requested) {
+    return context.unitId
+      ? { ok: true, unitId: context.unitId }
+      : { ok: false, error: "No apartment known yet. Call find_booking first." };
+  }
+
+  if (context.unitId && requested === context.unitId) {
+    return { ok: true, unitId: requested };
+  }
+
+  if (context.waId) {
+    const allowed = findReservationsByPhone(context.waId).some(
+      (reservation) => reservation.unitId === requested,
+    );
+    if (allowed) return { ok: true, unitId: requested };
+  }
+
+  return {
+    ok: false,
+    error: "That apartment is not linked to this guest's booking.",
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -183,12 +209,11 @@ const getApartment: ToolDefinition = {
     };
   },
   execute(args, context) {
-    const unitId = unitIdFrom(args, context);
-    if (!unitId)
-      return result({
-        error: "No apartment known yet. Call find_booking first.",
-      });
-    return result(getUnit(unitId) ?? { error: `No apartment ${unitId}` });
+    const resolved = authorizedUnitId(args, context);
+    if (!resolved.ok) return result({ error: resolved.error });
+    return result(
+      getUnit(resolved.unitId) ?? { error: `No apartment ${resolved.unitId}` },
+    );
   },
 };
 
@@ -219,12 +244,11 @@ const getBuilding: ToolDefinition = {
     };
   },
   execute(args, context) {
-    const unitId = unitIdFrom(args, context);
-    if (!unitId)
-      return result({
-        error: "No apartment known yet. Call find_booking first.",
-      });
-    return result(getPropertyForUnit(unitId) ?? { error: "No building found" });
+    const resolved = authorizedUnitId(args, context);
+    if (!resolved.ok) return result({ error: resolved.error });
+    return result(
+      getPropertyForUnit(resolved.unitId) ?? { error: "No building found" },
+    );
   },
 };
 
@@ -339,12 +363,9 @@ const getScheduledWork: ToolDefinition = {
     };
   },
   execute(args, context) {
-    const unitId = unitIdFrom(args, context);
-    if (!unitId)
-      return result({
-        error: "No apartment known yet. Call find_booking first.",
-      });
-    return result({ jobs: getJobsForUnit(unitId) });
+    const resolved = authorizedUnitId(args, context);
+    if (!resolved.ok) return result({ error: resolved.error });
+    return result({ jobs: getJobsForUnit(resolved.unitId) });
   },
 };
 
@@ -386,12 +407,9 @@ const getLockStatus: ToolDefinition = {
     };
   },
   execute(args, context) {
-    const unitId = unitIdFrom(args, context);
-    if (!unitId)
-      return result({
-        error: "No apartment known yet. Call find_booking first.",
-      });
-    return result({ locks: getLocksForUnit(unitId) });
+    const resolved = authorizedUnitId(args, context);
+    if (!resolved.ok) return result({ error: resolved.error });
+    return result({ locks: getLocksForUnit(resolved.unitId) });
   },
 };
 

@@ -38,9 +38,12 @@ import {
 /* Reservations                                                               */
 /* -------------------------------------------------------------------------- */
 
-/** Phone numbers arrive formatted ("+49 151 1234"); wa_ids are bare digits. */
-function digits(value: string | null | undefined): string {
-  return (value ?? "").replace(/\D/g, "");
+/**
+ * Phone numbers arrive formatted ("+49 151 1234" or "0049 151 1234");
+ * WhatsApp wa_ids are bare international digits ("491511234").
+ */
+function canonicalPhone(value: string | null | undefined): string {
+  return (value ?? "").replace(/\D/g, "").replace(/^00/, "");
 }
 
 export interface ReservationView {
@@ -105,8 +108,8 @@ export function getReservation(id: string): ReservationView | undefined {
  * wrong flat.
  */
 export function findReservationsByPhone(waId: string): ReservationView[] {
-  const wanted = digits(waId);
-  if (wanted.length < 6) return [];
+  const wanted = canonicalPhone(waId);
+  if (wanted.length < 7) return [];
 
   const rank: Record<ReservationView["stayStatus"], number> = {
     in_progress: 0,
@@ -117,11 +120,8 @@ export function findReservationsByPhone(waId: string): ReservationView[] {
 
   return reservations()
     .filter((r) => {
-      const phone = digits(r.guest?.phone);
-      return (
-        phone.length >= 6 &&
-        (phone === wanted || phone.endsWith(wanted) || wanted.endsWith(phone))
-      );
+      const phone = canonicalPhone(r.guest?.phone);
+      return phone.length >= 7 && phone === wanted;
     })
     .map(toReservationView)
     .sort(
@@ -536,22 +536,39 @@ export interface PersonView {
   name?: string;
   description?: string;
   availability?: unknown;
-  contacts?: unknown[];
+  /**
+   * Which channels exist (e.g. "phone", "email"), without the values.
+   * Raw phone numbers and emails stay out of the LLM context so a tenant
+   * cannot extract staff, vendor, or owner contact details.
+   */
+  contactChannels: string[];
+}
+
+interface RawContact {
+  type?: string;
+  value?: string;
 }
 
 function toPersonView(person: Person): PersonView {
+  const contacts = (person.contacts ?? []) as RawContact[];
+  const contactChannels = [
+    ...new Set(
+      contacts
+        .filter((contact) => Boolean(contact.type && contact.value))
+        .map((contact) => contact.type as string),
+    ),
+  ];
   return {
     id: person._id,
     type: person.type,
     name: person.name,
     description: person.description,
     availability: person.attributes?.availability,
-    contacts: person.contacts,
+    contactChannels,
   };
 }
 
-/** Teams, cleaners, technicians and owners, by free text. */
-export function findPeople(query: string, limit = 5): PersonView[] {
+function matchPeople(query: string, limit = 5): Person[] {
   const needle = query.toLowerCase();
   return people()
     .filter((person) => person.status === "active")
@@ -562,6 +579,25 @@ export function findPeople(query: string, limit = 5): PersonView[] {
         .toLowerCase()
         .includes(needle),
     )
-    .slice(0, limit)
-    .map(toPersonView);
+    .slice(0, limit);
+}
+
+/** Teams, cleaners, technicians and owners, by free text (redacted for the agent). */
+export function findPeople(query: string, limit = 5): PersonView[] {
+  return matchPeople(query, limit).map(toPersonView);
+}
+
+/**
+ * Direct contact value for a named team, vendor, or owner.
+ *
+ * Server-only: used to populate operator approval cards so staff can dial or
+ * email without exposing raw contact details to the model.
+ */
+export function getPersonContact(
+  query: string,
+  channel: "phone" | "email",
+): string | undefined {
+  const person = matchPeople(query, 1)[0];
+  const contacts = (person?.contacts ?? []) as RawContact[];
+  return contacts.find((contact) => contact.type === channel)?.value;
 }

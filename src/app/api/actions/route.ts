@@ -44,7 +44,17 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   const actionId = typeof body.actionId === "string" ? body.actionId : "";
   const update = typeof body.update === "string" ? body.update.trim() : "";
-  const status = body.status === "failed" ? "failed" : "done";
+  if (
+    body.status !== undefined &&
+    body.status !== "done" &&
+    body.status !== "failed"
+  ) {
+    return Response.json(
+      { error: 'status must be "done" or "failed"' },
+      { status: 400 },
+    );
+  }
+  const status = body.status ?? "done";
   const notifyGuest = body.notifyGuest !== false;
 
   if (!actionId) {
