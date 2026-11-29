@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "npx tsx --test tests/*.test.ts",
     "whatsapp:setup": "node scripts/whatsapp-setup.mjs",
     "vonage:setup": "node scripts/vonage-setup.mjs",
     "db:start": "supabase start",

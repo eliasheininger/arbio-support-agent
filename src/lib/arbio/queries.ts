@@ -19,11 +19,13 @@ import {
   type AccessCode,
   type CheckInStep,
   type Job,
+  type OpsEmail,
   type Person,
   type Property,
   type Reservation,
   type SmartLockDevice,
   type Unit,
+  emails,
   jobs,
   knowledge,
   people,
@@ -600,4 +602,359 @@ export function getPersonContact(
   const person = matchPeople(query, 1)[0];
   const contacts = (person?.contacts ?? []) as RawContact[];
   return contacts.find((contact) => contact.type === channel)?.value;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Availability & replacement units                                           */
+/* -------------------------------------------------------------------------- */
+
+const INACTIVE_RESERVATION_STATES = new Set([
+  "cancelled",
+  "expired",
+  "no_show",
+]);
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface AvailabilityCandidate {
+  unitId: string;
+  name?: string;
+  unitType?: string;
+  floor?: number;
+  areaSqm?: number;
+  maxOccupancy?: number;
+  maxPetsAllowed?: number;
+  locationInBuilding?: string;
+  city?: string;
+  relation: "same_building" | "same_property" | "same_city" | "other_city";
+}
+
+export interface AvailabilityResult {
+  fromDate: string;
+  toDate: string;
+  currentUnit?: {
+    unitId: string;
+    name?: string;
+    available: boolean;
+    /** Number of overlapping active reservations (no guest PII). */
+    overlappingBookings: number;
+  };
+  /** Available replacement units, ordered by HOW_WE_WORK.md §10 preference. */
+  alternatives: AvailabilityCandidate[];
+}
+
+function unitAncestryIds(unit: Unit): {
+  buildingId?: string;
+  propertyId?: string;
+  cityId?: string;
+  cityName?: string;
+} {
+  const chain = ancestorsForUnit(unit);
+  const building = chain.find((a) => a.layer === "building");
+  const property = chain.find((a) => a.layer === "property");
+  const city = chain.find((a) => a.layer === "city");
+  return {
+    buildingId: building?.resourceId ?? unit.parent,
+    propertyId: property?.resourceId,
+    cityId: city?.resourceId,
+    cityName: city?.city ?? property?.city ?? property?.profile?.address?.city,
+  };
+}
+
+function overlapsRange(
+  reservation: Reservation,
+  fromDate: string,
+  toDate: string,
+): boolean {
+  if (
+    reservation.lifecycleState &&
+    INACTIVE_RESERVATION_STATES.has(reservation.lifecycleState)
+  ) {
+    return false;
+  }
+  const arrival = reservation.arrivalDate;
+  const departure = reservation.departureDate;
+  if (!arrival || !departure) return false;
+  // Standard hotel/rental half-open interval [arrival, departure): a guest
+  // checking out on `fromDate` does not block a guest arriving on `fromDate`.
+  return arrival < toDate && departure > fromDate;
+}
+
+/**
+ * Checks whether the guest's current apartment is free for a date range and
+ * finds available replacement apartments ranked by proximity (same building ->
+ * same property -> same city, per HOW_WE_WORK.md §10).
+ *
+ * Returns zero PII from other reservations and zero secrets from other units.
+ */
+export function checkAvailability(options: {
+  fromDate: string;
+  toDate: string;
+  currentUnitId?: string;
+  currentReservationId?: string;
+  guests?: number;
+  pets?: number;
+  includeAlternatives?: boolean;
+}): { ok: true; data: AvailabilityResult } | { ok: false; error: string } {
+  const { fromDate, toDate, currentUnitId, currentReservationId } = options;
+  if (!ISO_DATE.test(fromDate) || !ISO_DATE.test(toDate)) {
+    return {
+      ok: false,
+      error: "fromDate and toDate must use YYYY-MM-DD format.",
+    };
+  }
+  if (fromDate >= toDate) {
+    return { ok: false, error: "toDate must be after fromDate." };
+  }
+
+  const activeReservations = reservations().filter(
+    (r) =>
+      r.resourceId !== currentReservationId &&
+      overlapsRange(r, fromDate, toDate),
+  );
+  const conflictsByUnit = new Map<string, number>();
+  for (const r of activeReservations) {
+    conflictsByUnit.set(
+      r.unitResourceId,
+      (conflictsByUnit.get(r.unitResourceId) ?? 0) + 1,
+    );
+  }
+
+  const allUnits = units();
+  const currentUnit = currentUnitId
+    ? allUnits.find((u) => u.resourceId === currentUnitId)
+    : undefined;
+  const currentAncestry = currentUnit
+    ? unitAncestryIds(currentUnit)
+    : undefined;
+
+  const currentReservation = currentReservationId
+    ? reservations().find((r) => r.resourceId === currentReservationId)
+    : undefined;
+  const requiredGuests =
+    options.guests ??
+    currentReservation?.guest?.composition?.numberOfGuests ??
+    1;
+  const requiredPets =
+    options.pets ?? currentReservation?.guest?.composition?.pets ?? 0;
+
+  const currentUnitStatus = currentUnit
+    ? {
+        unitId: currentUnit.resourceId,
+        name: currentUnit.profile?.name,
+        available: (conflictsByUnit.get(currentUnit.resourceId) ?? 0) === 0,
+        overlappingBookings: conflictsByUnit.get(currentUnit.resourceId) ?? 0,
+      }
+    : undefined;
+
+  const relationRank: Record<AvailabilityCandidate["relation"], number> = {
+    same_building: 0,
+    same_property: 1,
+    same_city: 2,
+    other_city: 3,
+  };
+
+  let alternatives: AvailabilityCandidate[] = [];
+  if (options.includeAlternatives !== false) {
+    alternatives = allUnits
+      .filter((unit) => {
+        if (currentUnit && unit.resourceId === currentUnit.resourceId) {
+          return false;
+        }
+        if ((conflictsByUnit.get(unit.resourceId) ?? 0) > 0) return false;
+        if (
+          typeof unit.maxOccupancy === "number" &&
+          unit.maxOccupancy < requiredGuests
+        ) {
+          return false;
+        }
+        if (requiredPets > 0 && (unit.maxPetsAllowed ?? 0) < requiredPets) {
+          return false;
+        }
+        if (currentAncestry?.cityId) {
+          const candAncestry = unitAncestryIds(unit);
+          if (candAncestry.cityId !== currentAncestry.cityId) return false;
+        }
+        return true;
+      })
+      .map((unit): AvailabilityCandidate => {
+        const cand = unitAncestryIds(unit);
+        let relation: AvailabilityCandidate["relation"] = "other_city";
+        if (
+          currentAncestry?.buildingId &&
+          cand.buildingId === currentAncestry.buildingId
+        ) {
+          relation = "same_building";
+        } else if (
+          currentAncestry?.propertyId &&
+          cand.propertyId === currentAncestry.propertyId
+        ) {
+          relation = "same_property";
+        } else if (
+          currentAncestry?.cityId &&
+          cand.cityId === currentAncestry.cityId
+        ) {
+          relation = "same_city";
+        }
+        return {
+          unitId: unit.resourceId,
+          name: unit.profile?.name,
+          unitType: unit.profile?.unitType,
+          floor: unit.profile?.floor,
+          areaSqm: unit.profile?.area,
+          maxOccupancy: unit.maxOccupancy,
+          maxPetsAllowed: unit.maxPetsAllowed,
+          locationInBuilding: unit.profile?.locationInBuilding,
+          city: cand.cityName,
+          relation,
+        };
+      })
+      .sort((a, b) => {
+        const byRelation = relationRank[a.relation] - relationRank[b.relation];
+        if (byRelation !== 0) return byRelation;
+        const aSameType =
+          currentUnit?.profile?.unitType &&
+          a.unitType === currentUnit.profile.unitType
+            ? 0
+            : 1;
+        const bSameType =
+          currentUnit?.profile?.unitType &&
+          b.unitType === currentUnit.profile.unitType
+            ? 0
+            : 1;
+        return aSameType - bSameType || (a.name ?? "").localeCompare(b.name ?? "");
+      });
+  }
+
+  return {
+    ok: true,
+    data: {
+      fromDate,
+      toDate,
+      ...(currentUnitStatus ? { currentUnit: currentUnitStatus } : {}),
+      alternatives,
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Ops mailbox (building management, vendors, owners)                         */
+/* -------------------------------------------------------------------------- */
+
+export interface OpsEmailView {
+  id: string;
+  receivedAt?: string;
+  fromName?: string;
+  subject?: string;
+  /** Redacted body: email addresses and door/access codes are stripped. */
+  body?: string;
+  attachments?: string[];
+  read?: boolean;
+}
+
+/**
+ * Removes secrets that occasionally arrive in ops mail (such as building door
+ * codes or raw staff/vendor email addresses) before the text enters LLM
+ * context. The agent still sees *that* a code changed, never the code itself.
+ */
+function redactEmailText(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  return text
+    .replace(
+      /(\b(?:code|türcode|pin|passwort|password)\b\s*[:=]?\s*)([0-9A-Za-z*#-]{4,})/gi,
+      "$1[REDACTED — requires request_access_code approval]",
+    )
+    .replace(/\b\d{4,8}[#*]\b/g, "[REDACTED — requires request_access_code approval]")
+    .replace(
+      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+      "[redacted-email]",
+    );
+}
+
+function toOpsEmailView(email: OpsEmail): OpsEmailView {
+  return {
+    id: email.id,
+    receivedAt: email.receivedAt,
+    fromName: email.from?.name,
+    subject: redactEmailText(email.subject),
+    body: redactEmailText(email.body),
+    attachments: email.attachments,
+    read: email.read,
+  };
+}
+
+function unitSearchKeywords(unitId: string): string[] {
+  const unit = units().find((u) => u.resourceId === unitId);
+  if (!unit) return [];
+  const ancestors = ancestorsForUnit(unit);
+  const raw = [
+    unit.profile?.name,
+    ...ancestors.map((a) => a.profile?.name),
+    ...ancestors.map((a) => a.profile?.address?.street),
+    ...ancestors.map((a) => a.city),
+  ]
+    .filter((v): v is string => Boolean(v))
+    .join(" ")
+    .toLowerCase();
+
+  return [
+    ...new Set(
+      raw
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((token) => token.length > 3 && token !== "berlin" && token !== "wien"),
+    ),
+  ];
+}
+
+/**
+ * Searches the shared ops mailbox (`emails.json`) for building notices,
+ * vendor quotes, or owner messages relevant to a query and/or the guest's
+ * apartment/building.
+ */
+export function searchOpsEmails(
+  query?: string,
+  options: { unitId?: string; limit?: number } = {},
+): OpsEmailView[] {
+  const limit = options.limit ?? 5;
+  const queryTerms = (query ?? "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((term) => term.length > 2);
+  const unitTerms = options.unitId ? unitSearchKeywords(options.unitId) : [];
+
+  const all = emails();
+  if (queryTerms.length === 0 && unitTerms.length === 0) {
+    return all
+      .slice()
+      .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))
+      .slice(0, limit)
+      .map(toOpsEmailView);
+  }
+
+  return all
+    .map((email) => {
+      const haystack = [email.from?.name, email.subject, email.body]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      const queryHits = queryTerms.reduce(
+        (sum, term) => sum + (haystack.includes(term) ? 2 : 0),
+        0,
+      );
+      const unitHits = unitTerms.reduce(
+        (sum, term) => sum + (haystack.includes(term) ? 1 : 0),
+        0,
+      );
+      // If a query was given, require at least one query hit or strong unit match.
+      const score = queryTerms.length > 0 ? (queryHits > 0 ? queryHits + unitHits : 0) : unitHits;
+      return { email, score };
+    })
+    .filter(({ score }) => score > 0)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.email.receivedAt ?? "").localeCompare(a.email.receivedAt ?? ""),
+    )
+    .slice(0, limit)
+    .map(({ email }) => toOpsEmailView(email));
 }
