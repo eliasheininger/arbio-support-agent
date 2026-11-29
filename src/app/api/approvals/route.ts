@@ -122,11 +122,14 @@ export async function POST(request: NextRequest): Promise<Response> {
       }
     } else {
       // Nobody can be sent a code that is not on file. The job stays open on a
-      // person's desk, and the guest hears that somebody has it.
+      // person's desk, and the guest hears that somebody has it. Whoever we
+      // could not place is promised nothing.
       handActionToPerson(action.id, approval.subject, release.reason);
       const sent = await sendText({
         waId: conversation.waId,
-        body: `A colleague is looking up the ${approval.subject} for you and will send it here.`,
+        body: release.unverified
+          ? "A colleague will check this and come back to you here."
+          : `A colleague is looking up the ${approval.subject.replace("wifi", "Wi-Fi")} for you and will send it here.`,
         author: "agent",
       });
       told = sent.ok;
