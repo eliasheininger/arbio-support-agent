@@ -284,6 +284,31 @@ function emptyState(): AgentState {
 }
 
 /**
+ * Longer than any one tool call can take; the slowest, a web search, gives up
+ * after twelve seconds.
+ */
+const STEP_STALE_MS = 2 * 60_000;
+
+/**
+ * Settle steps whose process died under them.
+ *
+ * A step is written as running before the tool starts, so a restart in
+ * between leaves nobody to finish it, and the panel would spin for ever on
+ * work that stopped long ago.
+ */
+function settleInterruptedSteps(state: AgentState): void {
+  const cutoff = Date.now() - STEP_STALE_MS;
+  for (const step of state.steps) {
+    if (step.status !== "running" || Date.parse(step.startedAt) > cutoff) {
+      continue;
+    }
+    step.status = "error";
+    step.description = "Interrupted before it finished";
+    step.completedAt = step.startedAt;
+  }
+}
+
+/**
  * Fills in anything a stored state is missing.
  *
  * This map lives on `globalThis` so it survives a hot reload — and a deploy of
@@ -305,6 +330,7 @@ function heal(state: AgentState): AgentState {
   state.steps ??= [];
   state.needsAttention ??= false;
   state.mode ??= "auto";
+  settleInterruptedSteps(state);
   return state;
 }
 
@@ -481,6 +507,12 @@ function labelFor(
         };
       case "contact_owner":
         return { running: "Call the owner", done: "Called the owner", guest };
+      case "request_access_code":
+        return {
+          running: `Send the ${subject}`,
+          done: `Sent the ${subject}`,
+          guest,
+        };
       default:
         return {
           running: `Handle the ${subject}`,
@@ -580,6 +612,31 @@ export function takeOverAction(id: string): StoredAction | undefined {
     return action;
   }
   return undefined;
+}
+
+/**
+ * An approved action turned out to need a person after all.
+ *
+ * Not the same as failing. A failed action is settled, and settled work drops
+ * out of "Need Attention" — which is how a guest at a locked door, with an
+ * approval granted and no code on file, ended up owed nothing by anybody.
+ */
+export function handActionToPerson(
+  id: string,
+  subject: string,
+  reason: string,
+): StoredAction | undefined {
+  const action = takeOverAction(id);
+  if (!action || action.status !== "in_progress") return action;
+  const labels = labelFor(action.action, subject.toLowerCase(), "human");
+  action.label = labels.running;
+  action.outcomeLabel = labels.done;
+  action.update = reason;
+  const state = stateFor(action.conversationId);
+  state.needsAttention = true;
+  state.attentionReason = labels.running;
+  touch(action.conversationId);
+  return action;
 }
 
 /**
@@ -689,8 +746,6 @@ export function recordEvent(
   return entry;
 }
 
-const MAX_STORED_STEPS = 50;
-
 export function startToolStep(
   conversationId: string,
   input: {
@@ -710,10 +765,9 @@ export function startToolStep(
     status: "running",
     startedAt: new Date().toISOString(),
   };
+  // Never trimmed: the transcript is complete, or an operator is left guessing
+  // about exactly the long cases that need explaining.
   state.steps.push(step);
-  if (state.steps.length > MAX_STORED_STEPS) {
-    state.steps.splice(0, state.steps.length - MAX_STORED_STEPS);
-  }
   touch(conversationId);
   return step;
 }

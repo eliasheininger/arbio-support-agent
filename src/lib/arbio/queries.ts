@@ -19,6 +19,7 @@ import {
   type AccessCode,
   type CheckInStep,
   type Job,
+  type ParkingInfo,
   type Person,
   type Property,
   type Reservation,
@@ -33,6 +34,7 @@ import {
   snapshotNow,
   units,
 } from "./data";
+import { redactDeep, redactText } from "./redact";
 
 /* -------------------------------------------------------------------------- */
 /* Reservations                                                               */
@@ -160,8 +162,8 @@ export interface UnitView {
   technical?: Record<string, string | null>;
   /** Inherited from unit -> building -> property -> city (closest wins). */
   houseRules?: unknown;
-  /** Inherited parking instructions, if any. */
-  parking?: unknown;
+  /** Inherited. How to get in only appears once the space is booked. */
+  parking?: ParkingInfo;
   /** Appliances and equipment with their current operational status. */
   equipmentAndAmenities: EquipmentView[];
   /** The network name only. The password is a secret, not a fact. */
@@ -173,6 +175,8 @@ export interface UnitView {
     accessPoint?: string;
     method?: string;
     instructions?: string | null;
+    /** Other ways through the same door, e.g. a handover out of hours. */
+    otherMethods?: { method?: string; instructions?: string | null }[];
     note?: string | null;
   }[];
 }
@@ -219,7 +223,44 @@ function inheritedCheckInSteps(unit: Unit): CheckInStep[] {
     .map((entry) => entry.step);
 }
 
-export function getUnit(unitId: string): UnitView | undefined {
+/**
+ * Whether this stay has paid for a parking space.
+ *
+ * HOW_WE_WORK.md §4: a guest who sees the access instructions before paying
+ * can park without paying. An extra marked unpaid is not a booked space.
+ */
+function parkingBooked(reservationId: string | undefined): boolean {
+  if (!reservationId) return false;
+  const extras =
+    reservations().find((r) => r.resourceId === reservationId)?.pricing
+      ?.extras ?? [];
+  return extras.some(
+    (extra) =>
+      /garage|parking/i.test(extra.name ?? "") && extra.status !== "unpaid",
+  );
+}
+
+/** Street parking advice is free to give; a space of ours is not. */
+function parkingView(
+  parking: ParkingInfo | null | undefined,
+  reservationId: string | undefined,
+): ParkingInfo | undefined {
+  if (!parking) return undefined;
+  const open =
+    !parking.numberOfSpaces ||
+    parking.parkingIncluded === true ||
+    parkingBooked(reservationId);
+  return {
+    instructions: open ? (parking.instructions ?? null) : null,
+    numberOfSpaces: parking.numberOfSpaces ?? null,
+    parkingIncluded: parking.parkingIncluded ?? null,
+  };
+}
+
+export function getUnit(
+  unitId: string,
+  options: { reservationId?: string } = {},
+): UnitView | undefined {
   const unit = units().find((u) => u.resourceId === unitId);
   if (!unit) return undefined;
 
@@ -232,7 +273,7 @@ export function getUnit(unitId: string): UnitView | undefined {
     ancestors.find((ancestor) => ancestor.accessInfo?.parking != null)
       ?.accessInfo?.parking;
 
-  return {
+  return redactDeep<UnitView>({
     unitId: unit.resourceId,
     name: unit.profile?.name,
     description: unit.profile?.description,
@@ -245,7 +286,7 @@ export function getUnit(unitId: string): UnitView | undefined {
     facilities: unit.profile?.facilities,
     technical: unit.profile?.technical,
     houseRules,
-    parking,
+    parking: parkingView(parking, options.reservationId),
     equipmentAndAmenities: (unit.equipmentAndAmenities ?? [])
       .filter((item) => !item.suppressed)
       .map((item) => ({
@@ -265,9 +306,13 @@ export function getUnit(unitId: string): UnitView | undefined {
       accessPoint: step.accessPoint,
       method: step.accessMethods?.[0]?.type,
       instructions: step.accessMethods?.[0]?.instructions ?? null,
+      otherMethods: (step.accessMethods ?? []).slice(1).map((other) => ({
+        method: other.type,
+        instructions: other.instructions ?? null,
+      })),
       note: step.additionalInfo ?? null,
     })),
-  };
+  });
 }
 
 export interface PropertyView {
@@ -289,14 +334,14 @@ export function getPropertyForUnit(unitId: string): PropertyView | undefined {
   );
   if (!node) return undefined;
 
-  return {
+  return redactDeep<PropertyView>({
     propertyId: node.resourceId,
     city: node.city,
     country: node.country,
     nearby: node.nearby,
     houseRules: node.houseRules,
     operationalInfo: node.operationalInfo,
-  };
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -311,6 +356,21 @@ export interface KnowledgeHit {
 }
 
 /**
+ * A garage article without the lines that get a car through the gate.
+ *
+ * What is left — that the space has to be booked, what it costs, how high the
+ * gate is — is what a guest who has not booked one may be told.
+ */
+function withoutGarageAccess(body: string | undefined): string | undefined {
+  return body
+    ?.split("\n")
+    .filter(
+      (line) => !/\b(entry|remote|space \d+|einfahrt|fernbedienung)\b/i.test(line),
+    )
+    .join("\n");
+}
+
+/**
  * Knowledge base search.
  *
  * Only `aiEligible` and published entries are ever returned — the dataset
@@ -318,11 +378,15 @@ export interface KnowledgeHit {
  * that flag is the whole point of it existing.
  *
  * When `unitId` is known, entries linked to a different unit/building/property/
- * city are excluded so the agent never quotes another building's manual.
+ * city are excluded so the agent never quotes another building's manual. When
+ * it is not, only city-wide and general entries are returned: somebody we
+ * cannot place is not entitled to any one building's.
  */
 export function searchKnowledge(
   query: string,
-  limitOrOptions: number | { unitId?: string; limit?: number } = 3,
+  limitOrOptions:
+    | number
+    | { unitId?: string; reservationId?: string; limit?: number } = 3,
 ): KnowledgeHit[] {
   const limit =
     typeof limitOrOptions === "number"
@@ -330,6 +394,9 @@ export function searchKnowledge(
       : (limitOrOptions.limit ?? 3);
   const unitId =
     typeof limitOrOptions === "number" ? undefined : limitOrOptions.unitId;
+  const mayPark =
+    typeof limitOrOptions !== "number" &&
+    parkingBooked(limitOrOptions.reservationId);
 
   const terms = query
     .toLowerCase()
@@ -347,7 +414,12 @@ export function searchKnowledge(
       (entry) => entry.aiEligible === true && entry.status === "published",
     )
     .filter((entry) => {
-      if (!scopeIds || !entry.links || entry.links.length === 0) return true;
+      if (!entry.links || entry.links.length === 0) return true;
+      if (!scopeIds) {
+        return entry.links.every(
+          (link) => link.resourceType === "city" && link.linkMode !== "exclude",
+        );
+      }
       const excluded = entry.links.some(
         (link) =>
           link.linkMode === "exclude" &&
@@ -394,7 +466,15 @@ export function searchKnowledge(
       id: entry.resourceId,
       title: entry.latestRevision?.title,
       tags: entry.latestRevision?.tags,
-      body: entry.latestRevision?.bodyMarkdown,
+      body:
+        entry.latestRevision?.tags?.includes("parking") && !mayPark
+          ? withoutGarageAccess(entry.latestRevision?.bodyMarkdown)
+          : entry.latestRevision?.bodyMarkdown,
+    }))
+    .map((hit) => ({
+      ...hit,
+      title: hit.title && redactText(hit.title),
+      body: hit.body && redactText(hit.body),
     }));
 }
 
@@ -417,14 +497,14 @@ export interface JobView {
 function toJobView(job: Job): JobView {
   return {
     jobId: job.jobId,
-    name: job.name,
+    name: job.name && redactText(job.name, { contacts: true }),
     department: job.department,
     status: job.statusName ?? job.status,
     scheduledDate: job.scheduledDate,
     scheduledTime: job.scheduledTime,
     finishedAt: job.finishedAt,
     assignees: job.assignees,
-    notes: job.notes,
+    notes: job.notes && redactText(job.notes, { contacts: true }),
   };
 }
 
@@ -437,6 +517,52 @@ export function getJobsForUnit(unitId: string, limit = 10): JobView[] {
     )
     .slice(0, limit)
     .map(toJobView);
+}
+
+/**
+ * Whether HOW_WE_WORK.md §2 lets this guest in early without asking anyone.
+ *
+ * All of it has to hold: they arrive today, the guest before them leaves
+ * today, that departure cleaning is closed, nothing else is still being
+ * cleaned, and no repair is planned today. A finished cleaning on its own says
+ * nothing about a guest who arrives next week.
+ */
+export function earlyCheckInReady(
+  reservationId: string | undefined,
+): { ready: true; finishedAt?: string | null } | { ready: false } {
+  const reservation = reservations().find((r) => r.resourceId === reservationId);
+  const today = snapshotNow().toISOString().slice(0, 10);
+  if (
+    !reservation ||
+    reservation.arrivalDate !== today ||
+    reservation.lifecycleState === "cancelled"
+  ) {
+    return { ready: false };
+  }
+
+  const finished = (job: Job) =>
+    job.status?.toLowerCase() === "finished" || Boolean(job.finishedAt);
+  const todays = jobs().filter(
+    (job) =>
+      job.unitResourceId === reservation.unitResourceId &&
+      job.scheduledDate === today,
+  );
+  const cleanings = todays.filter((job) => job.department === "housekeeping");
+  const departure = cleanings.find((job) =>
+    reservations().some(
+      (r) =>
+        r.resourceId === job.reservationResourceId &&
+        r.resourceId !== reservation.resourceId &&
+        r.departureDate === today,
+    ),
+  );
+  const repairPlanned = todays.some(
+    (job) => job.department === "maintenance" && !finished(job),
+  );
+
+  return departure && cleanings.every(finished) && !repairPlanned
+    ? { ready: true, finishedAt: departure.finishedAt }
+    : { ready: false };
 }
 
 export interface LockView {
@@ -505,6 +631,31 @@ export function getWifiCredentialsForUnit(
   const wifi = unit?.profile?.wifiDetails;
   if (!wifi?.ssid || !wifi?.password) return undefined;
   return { ssid: wifi.ssid, password: wifi.password };
+}
+
+/**
+ * Secret: the keypad code shared by everyone in the building, where there is
+ * one. Only called after a human approves `request_access_code`.
+ */
+export function getBuildingDoorCode(
+  unitId: string,
+):
+  | { code: string; instructions?: string | null; note?: string | null }
+  | undefined {
+  const unit = units().find((u) => u.resourceId === unitId);
+  if (!unit) return undefined;
+  const step = inheritedCheckInSteps(unit).find(
+    (candidate) =>
+      candidate.accessPoint === "building_door" &&
+      candidate.lock?.type === "keypad" &&
+      candidate.lock.defaultCode,
+  );
+  if (!step?.lock?.defaultCode) return undefined;
+  return {
+    code: step.lock.defaultCode,
+    instructions: step.accessMethods?.[0]?.instructions ?? null,
+    note: step.lock.additionalInfo ?? null,
+  };
 }
 
 /**
