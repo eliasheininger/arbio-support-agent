@@ -12,12 +12,14 @@
  * sites to unpick.
  */
 
-import type { AgentState } from "@/lib/agent/state";
+import type { AgentState, StoredToolStep } from "@/lib/agent/state";
+import { PROGRESS_TOOL } from "@/lib/agent/tools/types";
 import { localTimestamp } from "@/lib/time";
 import type {
   ActiveAction,
   AgentStep,
   ApprovalRequest,
+  CasePhase,
   Conversation as DashboardConversation,
   Message as DashboardMessage,
 } from "@/lib/domain/types";
@@ -56,8 +58,8 @@ function formatStay(booking: ResolvedBooking | null | undefined) {
   return `${day(booking.arrivalDate)} – ${day(booking.departureDate)}`;
 }
 
-function toAgentSteps(agent: AgentState | undefined): AgentStep[] {
-  return (agent?.steps ?? []).map((step) => ({
+function toAgentStep(step: StoredToolStep): AgentStep {
+  return {
     id: step.id,
     tool: step.tool,
     runningTitle: step.runningTitle,
@@ -66,7 +68,65 @@ function toAgentSteps(agent: AgentState | undefined): AgentStep[] {
     status: step.status,
     startedAt: toLocalIso(step.startedAt),
     completedAt: step.completedAt ? toLocalIso(step.completedAt) : undefined,
-  }));
+  };
+}
+
+function toAgentSteps(agent: AgentState | undefined): AgentStep[] {
+  return (agent?.steps ?? []).map(toAgentStep);
+}
+
+/**
+ * The current issue's stages, each with the tool calls made while it was
+ * current.
+ *
+ * A call belongs to the latest stage at or before its position (`fromStep`
+ * — by position, not by time; see there). The first stage a case gets starts
+ * at position 0, so the lookups made before the agent named it land in it.
+ *
+ * Only the latest issue is returned. Once a closed case picks up something
+ * new, the old issue's stages — "Closed" included — have done their job;
+ * they stay stored, and the conversation still shows every message.
+ *
+ * A successful `update_progress` is left out: the stage row it created is
+ * that call, and listing it again under itself says nothing. A failed one
+ * stays, because an operator should see the agent tried.
+ */
+export function toCasePhases(agent: AgentState | undefined): CasePhase[] {
+  const phases = agent?.phases ?? [];
+  if (phases.length === 0) return [];
+
+  const buckets: StoredToolStep[][] = phases.map(() => []);
+  (agent?.steps ?? []).forEach((step, position) => {
+    if (step.tool === PROGRESS_TOOL && step.status !== "error") return;
+    let index = -1;
+    for (let i = 0; i < phases.length; i += 1) {
+      if (phases[i].fromStep <= position) index = i;
+    }
+    // Before every stage: only on a case that was closed before it had any,
+    // and those calls belong to that earlier issue, not this one.
+    if (index >= 0) buckets[index].push(step);
+  });
+
+  // Inline rather than imported: this module runs in the browser, and the
+  // state module it would come from does not.
+  const issue = phases.at(-1)?.issue ?? 1;
+  return phases.flatMap((phase, i) =>
+    phase.issue === issue
+      ? [
+          {
+            id: phase.id,
+            title: phase.title,
+            status: phase.status,
+            kind: phase.kind,
+            startedAt: toLocalIso(phase.startedAt),
+            completedAt: phase.completedAt
+              ? toLocalIso(phase.completedAt)
+              : undefined,
+            steps: buckets[i].map(toAgentStep),
+          },
+        ]
+      : [],
+  );
 }
 
 /**
@@ -193,6 +253,7 @@ function toActiveActions(agent: AgentState | undefined): ActiveAction[] {
     label: action.label,
     outcomeLabel: action.outcomeLabel,
     detail: action.detail,
+    party: action.party,
     update: action.update,
     startedAt: toLocalIso(action.startedAt),
     completedAt: action.completedAt
@@ -240,5 +301,6 @@ export function toDashboardConversation(
     handover: stored.agent?.handover,
     activeActions: toActiveActions(stored.agent),
     steps: toAgentSteps(stored.agent),
+    phases: toCasePhases(stored.agent),
   };
 }

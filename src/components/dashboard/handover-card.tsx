@@ -1,7 +1,8 @@
 "use client";
 
-import { Phone, TriangleAlert } from "lucide-react";
+import { Phone } from "lucide-react";
 
+import { ActorTag } from "@/components/dashboard/actor-tag";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -40,8 +41,8 @@ export function HandoverCard({
   onHandBack,
 }: HandoverCardProps) {
   const urgent = handover.urgency === "urgent";
-  // Only the phone number the store already has. The agent asking for a call
-  // and the operator then hunting for the number is the gap this closes.
+  // The number the store already has. The agent asking for a call and the
+  // operator then hunting for the number is the gap this closes.
   const number = conversation.waId;
 
   return (
@@ -55,13 +56,18 @@ export function HandoverCard({
       )}
     >
       <CardHeader className="gap-1">
-        <CardTitle className="flex items-center gap-2 text-base leading-6 font-medium">
-          <TriangleAlert
-            className={cn(
-              "size-4 shrink-0",
-              urgent ? "text-attention" : "text-muted-foreground",
-            )}
-          />
+        {/* The eyebrow replaces the warning triangle this card used to
+            carry: orange already means "a person is needed", and the dot
+            pulsing is a better reading of urgency than a second icon
+            saying the same thing in the same colour. */}
+        <ActorTag
+          actor="human"
+          state={urgent ? "running" : "waiting"}
+          className="mb-1"
+        >
+          {urgent ? "Urgent — handed to you" : "Handed to you"}
+        </ActorTag>
+        <CardTitle className="text-base leading-6 font-medium">
           {urgent
             ? "Urgent — the agent has handed this to you"
             : "The agent has handed this over"}
@@ -84,7 +90,7 @@ export function HandoverCard({
         <Button variant="ghost" onClick={onHandBack}>
           Hand back to agent
         </Button>
-        {handover.channel === "phone" && number && (
+        {handover.channel === "phone" && (
           <Button
             variant="outline"
             onClick={() => window.open(`tel:+${number}`, "_self")}

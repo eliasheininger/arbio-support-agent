@@ -135,6 +135,12 @@ export interface StoredAction {
   outcomeLabel?: string;
   detail?: string;
   /**
+   * Who the action involves, kept whole rather than only flattened into
+   * `detail`, so the dashboard can draw the name and the second line apart.
+   * Absent on actions recorded before it existed; those still have `detail`.
+   */
+  party?: { name: string; detail?: string };
+  /**
    * How this is described to the guest. Separate from `label`, which became
    * an instruction to the operator once human tasks existed — reusing one as
    * the other is how a guest gets told "Call the heating engineer for you".
@@ -199,6 +205,54 @@ export interface StoredToolStep {
   completedAt?: string;
 }
 
+export type PhaseStatus = "open" | "done";
+
+/**
+ * One stage of the case, in the agent's words: "Investigating the leak",
+ * "Arranging a plumber", "Waiting for the repair".
+ *
+ * Replaces a fixed six-box checklist that read the same for a lockout as for
+ * a leak, and whose boxes hung on flags nothing reliably set — a closed,
+ * repaired case still showed "Confirm Repair" as not started. The agent names
+ * the stage during its own turn (`update_progress`), and reaching the next one
+ * checks off the last. At most one stage is open at a time.
+ *
+ * The title is display only: nothing reads it to decide anything. But it is
+ * written by a model that has just read the guest, so it is cleaned and
+ * capped, and the stage that would mislead an operator most — "Closed" — is
+ * not the agent's to name. Only a close that actually succeeded adds it.
+ */
+export interface StoredPhase {
+  id: string;
+  title: string;
+  status: PhaseStatus;
+  startedAt: string;
+  completedAt?: string;
+  /**
+   * Index into `steps` of the first tool call made during this stage.
+   *
+   * By position rather than by time: a lookup and the stage update after it
+   * can start in the same millisecond, and a timestamp would then file the
+   * lookup under the wrong stage. Steps are never trimmed, so the index holds.
+   */
+  fromStep: number;
+  /**
+   * Which issue in this conversation the stage belongs to, counting from 1.
+   *
+   * One WhatsApp thread can carry several: the leak gets fixed and closed,
+   * and a week later the same guest writes about the Wi-Fi. A close ends an
+   * issue, and the next stage the agent names starts the next one. The
+   * dashboard shows only the latest issue; earlier ones stay stored, because
+   * the transcript is complete, but they are not what an operator is working.
+   */
+  issue: number;
+  /**
+   * Set on the stages the system adds rather than the agent: `closed` by a
+   * successful close, `reopened` by an operator reopening the case.
+   */
+  kind?: "closed" | "reopened";
+}
+
 export interface AgentState {
   /** Short case title for the sidebar, set once the issue is clear. */
   title?: string;
@@ -237,6 +291,8 @@ export interface AgentState {
    */
   learnedAt?: string;
   learnedThroughMessageId?: string;
+  /** The stages the case has been through, oldest first. */
+  phases: StoredPhase[];
   /** Set once the case is finished. Moves it to Closed in the dashboard. */
   closedAt?: string;
 }
@@ -333,6 +389,7 @@ function emptyState(): AgentState {
     events: [],
     progress: {},
     steps: [],
+    phases: [],
   };
 }
 
@@ -382,6 +439,11 @@ function heal(state: AgentState): AgentState {
   state.events ??= [];
   state.progress ??= {};
   state.steps ??= [];
+  state.phases ??= [];
+  for (const phase of state.phases) {
+    phase.issue ??= 1;
+    phase.fromStep ??= 0;
+  }
   state.needsAttention ??= false;
   state.mode ??= "auto";
   settleInterruptedSteps(state);
@@ -541,6 +603,9 @@ export function decideApproval(
       ? [approval.party.name, approval.party.detail].filter(Boolean).join(" · ")
       : undefined,
     targetActionId: approval.targetActionId,
+    party: approval.party
+      ? { name: approval.party.name, detail: approval.party.detail }
+      : undefined,
     status: "in_progress",
     startedAt: new Date().toISOString(),
   };
@@ -969,6 +1034,152 @@ export function finishToolStep(
   touch(conversationId);
 }
 
+/* Stages ------------------------------------------------------------------ */
+
+/** Room for "Waiting for the plumber to confirm a time", and no more. */
+export const PHASE_TITLE_MAX = 60;
+
+/**
+ * Words that would make a stage read as the end of the case.
+ *
+ * Ending it is `close_case`'s job, and `close_case` first checks that nobody
+ * still owes the guest anything. A stage the agent titled "Resolved" would
+ * show the case as finished without that check ever running.
+ */
+const CLOSING_WORDS = /\b(clos(e|ed|es|ing)|resolved)\b/i;
+
+export type PhaseUpdate =
+  | {
+      ok: true;
+      /** False when the agent named the stage the case was already at. */
+      changed: boolean;
+      current: StoredPhase;
+      /** The stage this one checked off, if there was one. */
+      previous?: StoredPhase;
+    }
+  | { ok: false; reason: string };
+
+/** One line, no control characters, capped. */
+function cleanPhaseTitle(raw: string): string {
+  const flat = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (flat.length <= PHASE_TITLE_MAX) return flat;
+  return `${flat.slice(0, PHASE_TITLE_MAX - 1).trimEnd()}…`;
+}
+
+function finishOpenPhase(state: AgentState, at: string): StoredPhase | undefined {
+  const open = state.phases.find((phase) => phase.status === "open");
+  if (open) {
+    open.status = "done";
+    open.completedAt = at;
+  }
+  return open;
+}
+
+/**
+ * Append a stage, in the current issue unless told otherwise.
+ *
+ * The first stage a case ever gets owns every call before it: the lookups the
+ * agent made before it got round to naming one were part of that stage.
+ */
+function addPhase(
+  state: AgentState,
+  phase: Pick<StoredPhase, "title" | "status" | "startedAt" | "completedAt" | "kind"> &
+    Partial<Pick<StoredPhase, "fromStep" | "issue">>,
+): StoredPhase {
+  const last = state.phases.at(-1);
+  const entry: StoredPhase = {
+    id: randomUUID(),
+    ...phase,
+    fromStep: phase.fromStep ?? (last ? state.steps.length : 0),
+    issue: phase.issue ?? last?.issue ?? 1,
+  };
+  state.phases.push(entry);
+  return entry;
+}
+
+/**
+ * The latest issue in the conversation: the one the dashboard shows.
+ * `toCasePhases` repeats this one line, since it runs in the browser.
+ */
+function currentIssue(phases: StoredPhase[]): number {
+  return phases.at(-1)?.issue ?? 1;
+}
+
+/**
+ * Move the case to the stage the agent names.
+ *
+ * Naming the stage the case is already at changes nothing, so a repeat costs
+ * the panel no duplicate row.
+ *
+ * Naming one on a closed case starts a new issue. The guest has come back
+ * with something to do, and a case that is being worked does not belong in
+ * Closed, so it reopens — which puts it back in front of an operator, the
+ * opposite of anything a gate is for. A guest who only writes "thanks again"
+ * gets a reply and no stage, and the case stays closed.
+ */
+export function advancePhase(
+  conversationId: string,
+  rawTitle: string,
+): PhaseUpdate {
+  const title = cleanPhaseTitle(rawTitle);
+  if (!title) return { ok: false, reason: "The stage needs a name." };
+  if (CLOSING_WORDS.test(title)) {
+    return {
+      ok: false,
+      reason:
+        "Closing is not a stage to name. When the guest confirms it is fixed, call close_case: it checks nothing is still open and adds the final step itself.",
+    };
+  }
+
+  const state = stateFor(conversationId);
+  const now = new Date().toISOString();
+
+  // The last issue has ended when the case is closed — or when its last
+  // stage is still the close although something has reopened the case since.
+  // An escalation does that: `recordHandover` clears the close so an
+  // emergency cannot stay filed under Closed, but names nothing, and the
+  // stage the agent then names starts a new issue, not more of the old one.
+  // An operator's reopen is the other way round on purpose: it adds a
+  // "Reopened" stage, so the close is no longer last and the issue goes on.
+  const ended = state.phases.at(-1)?.kind === "closed";
+  if (state.closedAt || ended) {
+    // Everything after the close belongs to the new issue, including the
+    // calls this turn made before it named the stage.
+    const closed = state.phases.findLast((phase) => phase.kind === "closed");
+    if (state.closedAt) {
+      state.closedAt = undefined;
+      delete state.progress.closed;
+      state.closeSuggestion = undefined;
+      // Only when this is what reopens the case. After an escalation the
+      // attention flag is the handover's, and recomputing it from approvals
+      // and tasks alone would take an emergency out of Need Attention.
+      recomputeAttention(state);
+    }
+    const next = addPhase(state, {
+      title,
+      status: "open",
+      startedAt: now,
+      fromStep: closed?.fromStep ?? state.steps.length,
+      issue: currentIssue(state.phases) + 1,
+    });
+    touch(conversationId);
+    return { ok: true, changed: true, current: next };
+  }
+
+  const current = state.phases.find((phase) => phase.status === "open");
+  if (current && current.title.toLowerCase() === title.toLowerCase()) {
+    return { ok: true, changed: false, current };
+  }
+
+  const previous = finishOpenPhase(state, now);
+  const next = addPhase(state, { title, status: "open", startedAt: now });
+  touch(conversationId);
+  return { ok: true, changed: true, current: next, previous };
+}
+
 /* Mode -------------------------------------------------------------------- */
 
 export function getMode(conversationId: string): ConversationMode {
@@ -1034,8 +1245,23 @@ export function closeCase(
   const state = stateFor(conversationId);
   const blocked = unfinishedWork(state);
   if (blocked) return { closed: false, reason: blocked };
+  const wasOpen = !state.closedAt;
   state.closedAt = new Date().toISOString();
   state.progress.closed ??= state.closedAt;
+  // Closing is the last stage of an issue, and the only one the agent cannot
+  // name: it is added here, after the check above, whether the agent or an
+  // operator closed. Always — even on a case the agent never named a stage
+  // on — because it is also the line the next issue starts after.
+  if (wasOpen) {
+    finishOpenPhase(state, state.closedAt);
+    addPhase(state, {
+      title: "Closed",
+      status: "done",
+      startedAt: state.closedAt,
+      completedAt: state.closedAt,
+      kind: "closed",
+    });
+  }
   state.closeSuggestion = undefined;
   state.needsAttention = false;
   state.attentionReason = undefined;
@@ -1073,8 +1299,21 @@ export function suggestClose(
  */
 export function reopenCase(conversationId: string): void {
   const state = stateFor(conversationId);
+  const wasClosed = Boolean(state.closedAt);
   state.closedAt = undefined;
   delete state.progress.closed;
+  // An operator reopening says the close was premature, so this is the same
+  // issue, not a new one: "Closed" stays in the list because it happened,
+  // and an open "Reopened" stage goes after it until the agent's next turn
+  // names the real stage and checks this one off.
+  if (wasClosed) {
+    addPhase(state, {
+      title: "Reopened",
+      status: "open",
+      startedAt: new Date().toISOString(),
+      kind: "reopened",
+    });
+  }
   recomputeAttention(state);
   touch(conversationId);
 }

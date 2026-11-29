@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ import type {
 import { localTimestamp } from "@/lib/time";
 import { toDashboardConversation } from "@/lib/conversations/to-dashboard";
 import type { Conversation as StoredConversation } from "@/lib/conversations/types";
+import type { WhatsAppMode } from "@/lib/whatsapp";
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
 
@@ -71,7 +73,8 @@ function alreadyStored(local: Message, stored: Message[]): boolean {
 }
 
 /**
- * The conversations the gateway has actually recorded.
+ * The conversations the gateway has actually recorded — the dashboard's only
+ * source. Nothing here is invented: an empty store means an empty screen.
  *
  * Polled rather than streamed: at this scale an interval is far less
  * machinery than an SSE channel that then has to be kept working. The raw
@@ -81,8 +84,14 @@ function alreadyStored(local: Message, stored: Message[]): boolean {
  * Returns null until the first reply, which lets the caller tell "not loaded
  * yet" apart from "loaded, and there is nothing there".
  */
-function useLiveConversations(): Conversation[] | null {
-  const [live, setLive] = useState<Conversation[] | null>(null);
+interface LiveTranscript {
+  conversations: Conversation[];
+  /** Which gateway recorded them. Only the empty state needs it. */
+  mode: WhatsAppMode;
+}
+
+function useLiveConversations(): LiveTranscript | null {
+  const [live, setLive] = useState<LiveTranscript | null>(null);
   const lastPayload = useRef<string>("");
 
   useEffect(() => {
@@ -96,14 +105,18 @@ function useLiveConversations(): Conversation[] | null {
         if (cancelled || text === lastPayload.current) return;
         lastPayload.current = text;
         const data = JSON.parse(text) as {
+          mode: WhatsAppMode;
           conversations: StoredConversation[];
         };
-        setLive(data.conversations.map(toDashboardConversation));
+        setLive({
+          mode: data.mode,
+          conversations: data.conversations.map(toDashboardConversation),
+        });
       } catch (cause) {
         // A dev-server restart or a dropped request: the next tick retries and
-        // the dashboard keeps what it last had. Logged because swallowing it
-        // silently makes the fallback to seeded data look like a mystery
-        // rather than a failed fetch.
+        // the dashboard keeps what it last had. Logged because this is the
+        // dashboard's only source of conversations — swallowing it silently
+        // would make a failed fetch look like an empty inbox.
         console.error("[dashboard] live conversations unavailable", cause);
       }
     }
@@ -185,9 +198,70 @@ function writePanes(next: Panes) {
 
 type ApprovalStatus = ApprovalRequest["status"];
 
-interface WorkspaceProps {
+/**
+ * The shell with nothing to show in it.
+ *
+ * Centred text rather than the three panes: an empty nav beside an empty
+ * thread reads as a broken screen, where one sentence reads as an inbox
+ * waiting for its first message.
+ */
+function WorkspaceNotice({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-full items-center justify-center bg-background p-8">
+      <p className="max-w-xs text-center text-sm text-balance text-muted-foreground">
+        {children}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The dashboard.
+ *
+ * Every conversation on screen is one the store has recorded; there is no
+ * seeded stand-in behind them, so until the first poll answers there is
+ * nothing to draw. The two empty cases are kept apart deliberately — saying
+ * "no conversations" while the first request is still in flight would be a
+ * lie, and an empty inbox is not a slow one.
+ *
+ * `skeleton` is the prerendered shell for the first of those, passed in from
+ * the page so it stays a server component. It is what the static HTML
+ * contains, so it is also the first thing painted, before this component has
+ * hydrated or asked the gateway anything.
+ */
+export function Workspace({ skeleton }: { skeleton: ReactNode }) {
+  const live = useLiveConversations();
+
+  if (live === null) return <>{skeleton}</>;
+
+  if (live.conversations.length === 0) {
+    // Mirrors `isSimulatorEnabled()` rather than calling it: that reads
+    // WHATSAPP_MODE, which is server-only, so the mode has to come off the
+    // payload. Pointing an operator at a route that 404s is worse than
+    // saying nothing.
+    const simulatorReachable =
+      process.env.NODE_ENV !== "production" || live.mode === "mock";
+    return (
+      <WorkspaceNotice>
+        No conversations yet. This fills up as guests message the WhatsApp
+        number.
+        {simulatorReachable && (
+          <>
+            {" "}
+            Open <code className="font-mono">/simulator</code> to send one
+            yourself.
+          </>
+        )}
+      </WorkspaceNotice>
+    );
+  }
+
+  return <WorkspaceView conversations={live.conversations} />;
+}
+
+interface WorkspaceViewProps {
+  /** Never empty — `Workspace` handles that case before mounting this. */
   conversations: Conversation[];
-  defaultConversationId: string;
 }
 
 /**
@@ -198,11 +272,10 @@ interface WorkspaceProps {
  * survives a reload. Resizing is handled by react-resizable-panels through
  * the shadcn `Resizable` wrappers.
  */
-export function Workspace({
-  conversations,
-  defaultConversationId,
-}: WorkspaceProps) {
-  const [selectedId, setSelectedId] = useState(defaultConversationId);
+function WorkspaceView({ conversations }: WorkspaceViewProps) {
+  // The store returns most recently active first, so that is what the
+  // dashboard opens on.
+  const [selectedId, setSelectedId] = useState(conversations[0].id);
   const panes = useSyncExternalStore(subscribeToPanes, readPanes, serverPanes);
   const { nav: navOpen, context: contextOpen } = panes;
 
@@ -267,15 +340,9 @@ export function Workspace({
    * one — the navigation needs to know which conversations have work running
    * so it can say so.
    */
-  const live = useLiveConversations();
-  // Real conversations once there are any; the seeded ones until then, so the
-  // dashboard is never blank and the approval walkthrough still has somewhere
-  // to live.
-  const source = live && live.length > 0 ? live : conversations;
-
   const merged = useMemo(
     () =>
-      source
+      conversations
         .filter((conversation) => !deletedIds.has(conversation.id))
         .map((conversation) => {
           const outcome = outcomes[conversation.id];
@@ -305,7 +372,7 @@ export function Workspace({
                 : undefined,
           };
         }),
-    [source, deletedIds, outcomes, decisions, modes, answeredClose],
+    [conversations, deletedIds, outcomes, decisions, modes, answeredClose],
   );
 
   const selected = useMemo<Conversation | undefined>(
@@ -403,13 +470,12 @@ export function Workspace({
    * Tell the server about a case-level move: who answers it, or that it is
    * over.
    *
-   * Seeded conversations have no `waId` — the store has never heard of them —
-   * so for those the change stops at the dashboard rather than posting an id
-   * the route can only 404. Resolves to whether the server took it.
+   * Resolves to whether the server took it. A conversation the store has
+   * dropped since the last poll gets a 404, which the callers treat as a
+   * refusal rather than assuming the move landed.
    */
   const postCase = useCallback(
     (conversation: Conversation, body: Record<string, unknown>) => {
-      if (!conversation.waId) return Promise.resolve(true);
       return fetch("/api/case", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -592,9 +658,8 @@ export function Workspace({
    * An operator writing to the guest themselves.
    *
    * The message goes into the transcript straight away so the screen stays
-   * responsive, then the gateway call catches up. Seeded conversations have no
-   * `waId` — the gateway has never heard of them — so for those the send stops
-   * at the transcript rather than posting a request that can only 409.
+   * responsive, then the gateway call catches up — and its answer settles
+   * whether the bubble reads as sent or failed.
    */
   const sendMessage = useCallback(
     (body: string) => {
@@ -613,7 +678,7 @@ export function Workspace({
         author: "operator",
         body,
         sentAt,
-        status: conversation.waId ? "sending" : "sent",
+        status: "sending",
       };
 
       setOutcomes((current) => {
@@ -629,8 +694,6 @@ export function Workspace({
           },
         };
       });
-
-      if (!conversation.waId) return;
 
       void fetch("/api/whatsapp/send", {
         method: "POST",

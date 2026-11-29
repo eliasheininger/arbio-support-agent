@@ -24,3 +24,4 @@ to a page.
 - [0008 — Tavily for live web search](0008-tavily-for-web-search.md)
 - [0009 — Learned playbooks are drafts until an operator approves them](0009-learned-playbooks-are-drafts.md)
 - [0010 — Gemini 4 Neon as the default model](0010-gemini-4-neon-as-the-default-model.md)
+- [0011 — Case stages, named in the agent's own turn](0011-case-stages-named-in-the-agents-own-turn.md)

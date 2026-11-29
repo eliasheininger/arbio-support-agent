@@ -1,9 +1,10 @@
 /**
  * The nouns of the support dashboard.
  *
- * These types are the contract the UI binds to. The WhatsApp gateway and the
- * agent runtime will produce the same shapes, so swapping the mock data in
- * `src/lib/mock` for a real store should not touch the components.
+ * These types are the contract the UI binds to. Everything the dashboard
+ * draws is a recorded conversation mapped onto these shapes by
+ * `src/lib/conversations/to-dashboard.ts` — that adapter is the only producer,
+ * so the components never see the gateway's own vocabulary.
  */
 
 /** Which bucket a conversation sits in, in the left-hand navigation. */
@@ -23,10 +24,9 @@ interface MessageBase {
   /** ISO 8601. Rendered as a local time next to the bubble. */
   sentAt: string;
   /**
-   * Delivery state for messages we sent. Absent on inbound ones, and on
-   * seeded history where it would be noise. A failure is shown rather than
-   * swallowed — an operator who thinks they replied and did not is the worst
-   * outcome this screen can produce.
+   * Delivery state for messages we sent. Absent on inbound ones. A failure
+   * is shown rather than swallowed — an operator who thinks they replied and
+   * did not is the worst outcome this screen can produce.
    */
   status?: "sending" | "sent" | "failed";
 }
@@ -129,6 +129,8 @@ export interface ActiveAction {
   outcomeLabel?: string;
   /** Supporting detail, e.g. "Müller Sanitär · 4.8 km away". */
   detail?: string;
+  /** Who is being called or written to, e.g. Müller Sanitär, "4.8 km away". */
+  party?: { name: string; detail?: string };
   /**
    * What came back, e.g. "Arriving in about 30 minutes". This is the part
    * worth reading — the reason an operator looks at a finished action at all.
@@ -156,6 +158,25 @@ export interface AgentStep {
   status: AgentStepStatus;
   startedAt: string;
   completedAt?: string;
+}
+
+export type CasePhaseStatus = "open" | "done";
+
+/**
+ * One stage of the case — "Investigating the leak", "Arranging a plumber" —
+ * with the tool calls the agent made while it was the current stage.
+ *
+ * The agent names stages as it works; "Closed" and "Reopened" are added by
+ * the system, which is what `kind` marks.
+ */
+export interface CasePhase {
+  id: string;
+  title: string;
+  status: CasePhaseStatus;
+  kind?: "closed" | "reopened";
+  startedAt: string;
+  completedAt?: string;
+  steps: AgentStep[];
 }
 
 /**
@@ -231,11 +252,11 @@ export interface ConversationDetails {
 export interface Conversation {
   id: string;
   /**
-   * The tenant's WhatsApp id, once this conversation is backed by the real
-   * store. Absent on seeded fixtures, which is what keeps the dashboard from
-   * posting to the gateway for a conversation the gateway has never seen.
+   * The tenant's WhatsApp id. Always present: every conversation the
+   * dashboard draws comes from the store, so there is always a number behind
+   * it to write to, copy, or call.
    */
-  waId?: string;
+  waId: string;
   title: string;
   status: ConversationStatus;
   /** Drives the blue dot in the navigation. */
@@ -253,6 +274,11 @@ export interface Conversation {
   activeActions: ActiveAction[];
   /** Tool calls the agent has made (or is making) on this case. */
   steps: AgentStep[];
+  /**
+   * The case's stages, each holding its own tool calls. Empty for a case the
+   * agent never named a stage on — that one shows `steps` as a plain list.
+   */
+  phases: CasePhase[];
 }
 
 /** Section headings in the left-hand navigation, in display order. */
