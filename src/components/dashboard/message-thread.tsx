@@ -3,6 +3,7 @@ import { cn } from "cn";
 
 import { Photo } from "@/components/photo";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { BubbleLoader } from "@/components/ui/bubble-loader";
 import {
   Message as MessageRow,
   MessageContent,
@@ -27,9 +28,26 @@ const BUBBLE: Record<MessageAuthor, "muted" | "agent" | "operator"> = {
   operator: "operator",
 };
 
-export function MessageThread({ messages }: { messages: Message[] }) {
+export function MessageThread({
+  messages,
+  agentTyping = false,
+}: {
+  messages: Message[];
+  /**
+   * Close the thread with the agent's reply on its way. The caller owns the
+   * question of whether one is actually owed — see `usePendingAgentReply`.
+   */
+  agentTyping?: boolean;
+}) {
   return (
     <MessageGroup className="gap-4">
+      {/* Always mounted, only its words change: a live region inserted with
+          its text is not read out, so one that appears with the dots would
+          say nothing. Only the start is announced — "the reply is here" is
+          the reply itself. */}
+      <span role="status" className="sr-only">
+        {agentTyping ? "The agent is writing a reply" : ""}
+      </span>
       {messages.map((message) => {
         const align = message.author === "tenant" ? "start" : "end";
         const variant = BUBBLE[message.author];
@@ -92,6 +110,19 @@ export function MessageThread({ messages }: { messages: Message[] }) {
           </MessageRow>
         );
       })}
+
+      {/* Where the reply will land, on the agent's side, so the dots are
+          replaced by the message rather than followed by it. Bare, with no
+          bubble around them: a bubble already reads as a message, and this
+          is only a hint that one is coming. No footer either — a message that
+          does not exist yet has no time to show. */}
+      {agentTyping && (
+        <MessageRow align="end">
+          <MessageContent>
+            <BubbleLoader className="self-end px-3 text-muted-foreground" />
+          </MessageContent>
+        </MessageRow>
+      )}
     </MessageGroup>
   );
 }
