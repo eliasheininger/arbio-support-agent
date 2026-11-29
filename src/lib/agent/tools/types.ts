@@ -63,6 +63,18 @@ export type ToolOutcome =
   | { kind: "result"; output: unknown }
   | { kind: "needs_approval"; proposal: ApprovalProposal };
 
+/**
+ * Human-friendly copy for one tool call in the dashboard's Activity panel.
+ *
+ * `runningTitle` is shown while the tool is executing (present tense);
+ * `doneTitle` replaces it as soon as the tool finishes (past tense).
+ */
+export interface ToolDisplay {
+  runningTitle: string;
+  doneTitle: string;
+  description?: string;
+}
+
 export interface ToolDefinition {
   name: string;
   /** Written for the model. Says when to reach for it, not just what it is. */
@@ -74,6 +86,8 @@ export interface ToolDefinition {
     properties: Record<string, unknown>;
     required?: string[];
   };
+  /** Plain-language title and 1-line summary for the operator UI. */
+  describe(args: Record<string, unknown>, outcome?: ToolOutcome): ToolDisplay;
   execute(
     args: Record<string, unknown>,
     context: ToolContext,

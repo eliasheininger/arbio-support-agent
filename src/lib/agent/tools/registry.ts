@@ -32,10 +32,41 @@ import {
   asString,
   type ToolContext,
   type ToolDefinition,
+  type ToolDisplay,
   type ToolOutcome,
 } from "./types";
 
 const result = (output: unknown): ToolOutcome => ({ kind: "result", output });
+
+/** Plain-language topic names for `load_playbook`, instead of internal IDs. */
+const PLAYBOOK_LABELS: Record<string, string> = {
+  "something-broken": "Broken appliance or fault",
+  "cannot-get-in": "Lockout or access issue",
+  wifi: "Wi-Fi or internet",
+  "not-clean": "Cleaning issue",
+  "move-apartment": "Apartment move",
+  "building-emergency": "Building emergency",
+  "late-checkout": "Late check-out",
+  "early-checkin": "Early check-in",
+  "extend-stay": "Stay extension",
+  parking: "Parking",
+  "missing-item": "Missing item",
+  "no-written-process": "General escalation",
+};
+
+function outputRecord(outcome?: ToolOutcome): Record<string, unknown> | null {
+  if (!outcome || outcome.kind !== "result") return null;
+  if (!outcome.output || typeof outcome.output !== "object") return null;
+  return outcome.output as Record<string, unknown>;
+}
+
+function capitalize(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
+}
+
+function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralWord}`;
+}
 
 /**
  * The number or address for a named vendor, team or owner.
@@ -83,6 +114,28 @@ const findBooking: ToolDefinition = {
     "Find the guest's booking from the WhatsApp number they are writing from. Call this first for almost anything: it tells you who they are, which apartment they are in, and whether they are staying now, arriving later, or already left. Returns more than one booking if the guest has stayed before.",
   gate: "auto",
   parameters: { type: "object", properties: {} },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    const bookings = Array.isArray(out?.bookings)
+      ? (out.bookings as { guestName?: string; listingName?: string }[])
+      : undefined;
+    let description: string | undefined;
+    if (bookings) {
+      if (bookings.length === 0) {
+        description = "No booking matched this number";
+      } else {
+        const first = bookings[0];
+        description =
+          [first.guestName, first.listingName].filter(Boolean).join(" · ") ||
+          plural(bookings.length, "booking");
+      }
+    }
+    return {
+      runningTitle: "Looking up booking",
+      doneTitle: "Looked up booking",
+      description,
+    };
+  },
   execute(_args, context) {
     const matches = findReservationsByPhone(context.waId);
     return result(
@@ -110,6 +163,25 @@ const getApartment: ToolDefinition = {
       },
     },
   },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    let description: string | undefined;
+    if (out) {
+      if (typeof out.error === "string") {
+        description = out.error;
+      } else {
+        const name = asString(out.name);
+        const floor =
+          typeof out.floor === "number" ? `Floor ${out.floor}` : undefined;
+        description = [name, floor].filter(Boolean).join(" · ") || undefined;
+      }
+    }
+    return {
+      runningTitle: "Checking apartment details",
+      doneTitle: "Checked apartment details",
+      description,
+    };
+  },
   execute(args, context) {
     const unitId = unitIdFrom(args, context);
     if (!unitId)
@@ -128,6 +200,23 @@ const getBuilding: ToolDefinition = {
   parameters: {
     type: "object",
     properties: { unitId: { type: "string" } },
+  },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    let description: string | undefined;
+    if (out) {
+      description =
+        typeof out.error === "string"
+          ? out.error
+          : [asString(out.city), asString(out.country)]
+              .filter(Boolean)
+              .join(", ") || undefined;
+    }
+    return {
+      runningTitle: "Checking building info",
+      doneTitle: "Checked building info",
+      description,
+    };
   },
   execute(args, context) {
     const unitId = unitIdFrom(args, context);
@@ -154,6 +243,15 @@ const openPlaybook: ToolDefinition = {
       case_type: { type: "string", enum: playbookIds() },
     },
     required: ["case_type"],
+  },
+  describe(args) {
+    const id = asString(args.case_type);
+    const topic = PLAYBOOK_LABELS[id] ?? (id ? capitalize(id.replace(/-/g, " ")) : undefined);
+    return {
+      runningTitle: "Checking Arbio guidelines",
+      doneTitle: "Checked Arbio guidelines",
+      description: topic,
+    };
   },
   execute(args) {
     const id = asString(args.case_type);
@@ -185,6 +283,21 @@ const searchKnowledgeBase: ToolDefinition = {
     },
     required: ["query"],
   },
+  describe(args, outcome) {
+    const query = asString(args.query);
+    const out = outputRecord(outcome);
+    const hits = Array.isArray(out?.hits) ? out.hits : undefined;
+    let description = query ? `"${query}"` : undefined;
+    if (hits) {
+      const count = hits.length > 0 ? plural(hits.length, "article") : "no articles found";
+      description = query ? `"${query}" · ${count}` : count;
+    }
+    return {
+      runningTitle: "Searching help articles",
+      doneTitle: "Searched help articles",
+      description,
+    };
+  },
   execute(args, context) {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
@@ -209,6 +322,22 @@ const getScheduledWork: ToolDefinition = {
     type: "object",
     properties: { unitId: { type: "string" } },
   },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    const jobs = Array.isArray(out?.jobs) ? out.jobs : undefined;
+    let description: string | undefined;
+    if (out && typeof out.error === "string") {
+      description = out.error;
+    } else if (jobs) {
+      description =
+        jobs.length > 0 ? `${plural(jobs.length, "job")} on file` : "No scheduled jobs";
+    }
+    return {
+      runningTitle: "Checking scheduled jobs",
+      doneTitle: "Checked scheduled jobs",
+      description,
+    };
+  },
   execute(args, context) {
     const unitId = unitIdFrom(args, context);
     if (!unitId)
@@ -227,6 +356,34 @@ const getLockStatus: ToolDefinition = {
   parameters: {
     type: "object",
     properties: { unitId: { type: "string" } },
+  },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    const locks = Array.isArray(out?.locks)
+      ? (out.locks as { name?: string; status?: string; batteryLevel?: number | null }[])
+      : undefined;
+    let description: string | undefined;
+    if (out && typeof out.error === "string") {
+      description = out.error;
+    } else if (locks) {
+      if (locks.length === 0) {
+        description = "No smart locks on file";
+      } else {
+        const first = locks[0];
+        const parts = [
+          first.name,
+          first.status,
+          typeof first.batteryLevel === "number" ? `${first.batteryLevel}% battery` : undefined,
+        ].filter(Boolean);
+        description =
+          parts.join(" · ") + (locks.length > 1 ? ` (+${locks.length - 1} more)` : "");
+      }
+    }
+    return {
+      runningTitle: "Checking smart locks",
+      doneTitle: "Checked smart locks",
+      description,
+    };
   },
   execute(args, context) {
     const unitId = unitIdFrom(args, context);
@@ -252,6 +409,28 @@ const findTeam: ToolDefinition = {
       },
     },
     required: ["query"],
+  },
+  describe(args, outcome) {
+    const query = asString(args.query);
+    const out = outputRecord(outcome);
+    const matches = Array.isArray(out?.people)
+      ? (out.people as { name?: string }[])
+      : undefined;
+    let description = query ? `"${query}"` : undefined;
+    if (matches) {
+      if (matches.length === 0) {
+        description = query ? `"${query}" · no match` : "No match";
+      } else {
+        const first = matches[0].name ?? plural(matches.length, "contact");
+        const suffix = matches.length > 1 ? ` (+${matches.length - 1} more)` : "";
+        description = `${first}${suffix}`;
+      }
+    }
+    return {
+      runningTitle: "Looking up team or vendor",
+      doneTitle: "Looked up team or vendor",
+      description,
+    };
   },
   execute(args) {
     const query = asString(args.query);
@@ -284,6 +463,25 @@ const raiseJob: ToolDefinition = {
       },
     },
     required: ["department", "summary", "priority"],
+  },
+  describe(args) {
+    const department = asString(args.department, "maintenance");
+    const summary = asString(args.summary);
+    const priority = asString(args.priority);
+    const isHousekeeping = department === "housekeeping";
+    return {
+      runningTitle: isHousekeeping
+        ? "Logging housekeeping job"
+        : "Logging maintenance job",
+      doneTitle: isHousekeeping
+        ? "Logged housekeeping job"
+        : "Logged maintenance job",
+      description: summary
+        ? priority
+          ? `${summary} (${priority})`
+          : summary
+        : undefined,
+    };
   },
   execute(args, context) {
     // Nothing is written to the real job plan yet — there is no write API in
@@ -322,6 +520,17 @@ const escalate: ToolDefinition = {
       },
     },
     required: ["reason", "urgency"],
+  },
+  describe(args) {
+    const urgency = asString(args.urgency);
+    const reason = asString(args.reason);
+    return {
+      runningTitle: "Handing over to operator",
+      doneTitle: "Handed over to operator",
+      description: [urgency ? capitalize(urgency) : undefined, reason]
+        .filter(Boolean)
+        .join(" · ") || undefined,
+    };
   },
   execute(args, context) {
     const urgency = asString(args.urgency, "high");
@@ -363,6 +572,25 @@ const closeTheCase: ToolDefinition = {
       },
     },
     required: ["reason"],
+  },
+  describe(args, outcome) {
+    const out = outputRecord(outcome);
+    const reason = asString(args.reason);
+    let doneTitle = "Closed ticket";
+    let description: string | undefined = reason || undefined;
+    if (out) {
+      if (out.asked === true) {
+        doneTitle = "Suggested closing ticket";
+      } else if (out.closed === false) {
+        doneTitle = "Could not close ticket";
+        if (typeof out.why === "string") description = capitalize(out.why);
+      }
+    }
+    return {
+      runningTitle: "Closing ticket",
+      doneTitle,
+      description,
+    };
   },
   execute(args, context) {
     const reason = asString(args.reason);
@@ -439,6 +667,18 @@ const dispatchVendor: ToolDefinition = {
     },
     required: ["trade", "reason", "urgency", "channel"],
   },
+  describe(args) {
+    const trade = asString(args.trade, "technician");
+    const vendorName = asString(args.vendorName);
+    const channel = args.channel === "email" ? "Email" : "Call";
+    return {
+      runningTitle: "Requesting vendor dispatch",
+      doneTitle: "Requested vendor dispatch",
+      description: [`${channel} ${trade.toLowerCase()}`, vendorName]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  },
   execute(args) {
     const trade = asString(args.trade, "Technician");
     const vendorName = asString(args.vendorName);
@@ -509,6 +749,17 @@ const offerCompensation: ToolDefinition = {
     },
     required: ["amount", "reason", "form"],
   },
+  describe(args, outcome) {
+    const amount = asNumber(args.amount);
+    const form = asString(args.form, "goodwill");
+    const autoApproved = outcome?.kind === "result";
+    const summary = amount !== undefined ? `€${amount} ${form}` : capitalize(form);
+    return {
+      runningTitle: "Requesting compensation",
+      doneTitle: autoApproved ? "Offered compensation" : "Requested compensation",
+      description: autoApproved ? `${summary} · auto-approved` : summary,
+    };
+  },
   execute(args) {
     const amount = asNumber(args.amount);
     const form = asString(args.form, "goodwill");
@@ -572,6 +823,18 @@ const requestAccessCode: ToolDefinition = {
     },
     required: ["what", "reason"],
   },
+  describe(args) {
+    const what = asString(args.what, "door_code");
+    const label =
+      what === "wifi_password"
+        ? "Wi-Fi password"
+        : capitalize(what.replace(/_/g, " "));
+    return {
+      runningTitle: "Requesting access code",
+      doneTitle: "Requested access code",
+      description: label,
+    };
+  },
   execute(args) {
     const what = asString(args.what, "door_code").replace(/_/g, " ");
     return {
@@ -609,6 +872,18 @@ const offerMove: ToolDefinition = {
       },
     },
     required: ["reason"],
+  },
+  describe(args) {
+    const nights = asNumber(args.nights);
+    const reason = asString(args.reason);
+    return {
+      runningTitle: "Requesting apartment move",
+      doneTitle: "Requested apartment move",
+      description:
+        nights !== undefined
+          ? `${plural(nights, "night")} affected`
+          : reason || undefined,
+    };
   },
   execute(args) {
     const nights = asNumber(args.nights);
@@ -653,6 +928,29 @@ const changeBooking: ToolDefinition = {
       reason: { type: "string" },
     },
     required: ["change", "detail"],
+  },
+  describe(args, outcome) {
+    const rawChange = asString(args.change, "late_checkout");
+    const detail = asString(args.detail);
+    const out = outputRecord(outcome);
+    if (out?.earlyCheckInAvailable === true) {
+      return {
+        runningTitle: "Checking early check-in",
+        doneTitle: "Confirmed early check-in",
+        description: asString(out.tellGuest) || undefined,
+      };
+    }
+    const label =
+      rawChange === "late_checkout"
+        ? "Late check-out"
+        : rawChange === "early_checkin"
+          ? "Early check-in"
+          : "Extend stay";
+    return {
+      runningTitle: "Requesting booking change",
+      doneTitle: "Requested booking change",
+      description: [label, detail].filter(Boolean).join(" · "),
+    };
   },
   execute(args, context) {
     const rawChange = asString(args.change, "late_checkout");
@@ -721,6 +1019,14 @@ const contactOwner: ToolDefinition = {
     },
     required: ["subject", "reason"],
   },
+  describe(args) {
+    const subject = asString(args.subject);
+    return {
+      runningTitle: "Requesting owner contact",
+      doneTitle: "Requested owner contact",
+      description: subject || undefined,
+    };
+  },
   execute(args) {
     return {
       kind: "needs_approval",
@@ -777,4 +1083,15 @@ export function functionDeclarations() {
 
 export function isGated(name: string): boolean {
   return TOOLS_BY_NAME.get(name)?.gate === "approval";
+}
+
+export function describeToolCall(
+  name: string,
+  args: Record<string, unknown>,
+  outcome?: ToolOutcome,
+): ToolDisplay {
+  const tool = TOOLS_BY_NAME.get(name);
+  if (tool) return tool.describe(args, outcome);
+  const label = capitalize(name.replace(/_/g, " "));
+  return { runningTitle: label, doneTitle: label };
 }

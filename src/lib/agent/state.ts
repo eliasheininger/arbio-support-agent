@@ -157,6 +157,26 @@ export interface CaseEvent {
   source?: string;
 }
 
+export type ToolStepStatus = "running" | "done" | "error";
+
+/**
+ * One tool call the agent is making or has made on this case.
+ *
+ * Stored with both present- and past-tense titles so the dashboard shows the
+ * active wording while a tool runs and flips to the completed wording once it
+ * finishes.
+ */
+export interface StoredToolStep {
+  id: string;
+  tool: string;
+  runningTitle: string;
+  doneTitle: string;
+  description?: string;
+  status: ToolStepStatus;
+  startedAt: string;
+  completedAt?: string;
+}
+
 export interface AgentState {
   approvals: StoredApproval[];
   actions: StoredAction[];
@@ -174,6 +194,8 @@ export interface AgentState {
   attentionReason?: string;
   events: CaseEvent[];
   progress: CaseProgress;
+  /** Ordered log of tool calls made by the agent on this case. */
+  steps: StoredToolStep[];
   /** Set once the case is finished. Moves it to Closed in the dashboard. */
   closedAt?: string;
 }
@@ -257,6 +279,7 @@ function emptyState(): AgentState {
     needsAttention: false,
     events: [],
     progress: {},
+    steps: [],
   };
 }
 
@@ -279,6 +302,7 @@ function heal(state: AgentState): AgentState {
   state.actions ??= [];
   state.events ??= [];
   state.progress ??= {};
+  state.steps ??= [];
   state.needsAttention ??= false;
   state.mode ??= "auto";
   return state;
@@ -663,6 +687,54 @@ export function recordEvent(
   state.events.push(entry);
   touch(conversationId);
   return entry;
+}
+
+const MAX_STORED_STEPS = 50;
+
+export function startToolStep(
+  conversationId: string,
+  input: {
+    tool: string;
+    runningTitle: string;
+    doneTitle: string;
+    description?: string;
+  },
+): StoredToolStep {
+  const state = stateFor(conversationId);
+  const step: StoredToolStep = {
+    id: randomUUID(),
+    tool: input.tool,
+    runningTitle: input.runningTitle,
+    doneTitle: input.doneTitle,
+    description: input.description,
+    status: "running",
+    startedAt: new Date().toISOString(),
+  };
+  state.steps.push(step);
+  if (state.steps.length > MAX_STORED_STEPS) {
+    state.steps.splice(0, state.steps.length - MAX_STORED_STEPS);
+  }
+  touch(conversationId);
+  return step;
+}
+
+export function finishToolStep(
+  conversationId: string,
+  stepId: string,
+  update: {
+    doneTitle?: string;
+    description?: string;
+    status?: "done" | "error";
+  },
+): void {
+  const state = stateFor(conversationId);
+  const step = state.steps.find((candidate) => candidate.id === stepId);
+  if (!step) return;
+  if (update.doneTitle) step.doneTitle = update.doneTitle;
+  step.description = update.description;
+  step.status = update.status ?? "done";
+  step.completedAt = new Date().toISOString();
+  touch(conversationId);
 }
 
 /* Mode -------------------------------------------------------------------- */

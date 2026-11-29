@@ -139,11 +139,23 @@ export interface ActiveAction {
   status: ActiveActionStatus;
 }
 
-/** One step in the ticket's resolution checklist. */
-export interface ResolutionStep {
+export type AgentStepStatus = "running" | "done" | "error";
+
+/**
+ * One tool call the agent is making or has made while working the case.
+ *
+ * Shown in the right-hand Activity panel: `runningTitle` while executing,
+ * then `doneTitle` (past tense) once finished.
+ */
+export interface AgentStep {
   id: string;
-  label: string;
-  done: boolean;
+  tool: string;
+  runningTitle: string;
+  doneTitle: string;
+  description?: string;
+  status: AgentStepStatus;
+  startedAt: string;
+  completedAt?: string;
 }
 
 /**
@@ -217,7 +229,8 @@ export interface Conversation {
   handover?: Handover;
   /** Approved actions the agent is still carrying out. */
   activeActions: ActiveAction[];
-  resolution: ResolutionStep[];
+  /** Tool calls the agent has made (or is making) on this case. */
+  steps: AgentStep[];
 }
 
 /** Section headings in the left-hand navigation, in display order. */
