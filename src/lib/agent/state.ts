@@ -17,9 +17,18 @@
 
 import { randomUUID } from "node:crypto";
 
-import { deleteCaseState, loadAllCaseState, saveCaseState } from "./state-store";
+import {
+  deleteCaseState,
+  loadCaseStateChangedSince,
+  saveCaseState,
+} from "./state-store";
 
-export type ApprovalStatus = "pending" | "approved" | "declined";
+/**
+ * `withdrawn`: the agent took the request back before anyone decided, because
+ * the guest no longer needs it. Nothing had gone out, so nothing has to be
+ * undone.
+ */
+export type ApprovalStatus = "pending" | "approved" | "declined" | "withdrawn";
 
 export interface ApprovalFact {
   label: string;
@@ -37,9 +46,17 @@ export interface StoredApproval {
   party?: { name: string; detail?: string; contact?: string };
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  /**
+   * Cannot wait for the queue: a guest locked out right now, a leak spreading.
+   * Shown on the card and in the attention reason, so it is not read as
+   * routine.
+   */
+  urgent?: boolean;
   status: ApprovalStatus;
   createdAt: string;
   decidedAt?: string;
+  /** Why the agent withdrew it, in its own words. */
+  withdrawnReason?: string;
 }
 
 export type ActionStatus = "in_progress" | "done" | "failed";
@@ -101,12 +118,20 @@ export interface CloseSuggestion {
   /** What the guest confirmed, in the agent's words. Shown on the card. */
   reason: string;
   at: string;
+  /**
+   * Who is asking. `agent`: it thinks the guest is satisfied. `returning`: the
+   * guest wrote again after a long silence, and only a person can say whether
+   * the earlier case is over or still going.
+   */
+  kind?: "agent" | "returning";
 }
 
 export interface StoredAction {
   id: string;
   conversationId: string;
   action: string;
+  /** The approval's subject — "plumber", "door code" — to match a repeat ask. */
+  subject?: string;
   executor: ActionExecutor;
   channel?: "phone" | "email";
   /** The number to ring, or the address written to. */
@@ -285,31 +310,53 @@ function store(): Store {
 /* Durability ------------------------------------------------------------- */
 
 /**
- * Fill the map from Postgres, once per process.
+ * Bring the map up to date with Postgres.
  *
- * Memoised on the promise rather than a boolean, so a burst of requests
- * during a cold start all wait on the same query instead of racing to run
- * it. Entry points await this before touching state; everything below it
+ * Every process keeps the cases in memory, and any process can change one:
+ * the webhook that ran a turn, a dashboard on someone's laptop, a colleague's
+ * dev server on the same database. Loading once at start — what this used
+ * to do — left each serving a frozen copy, so an approval created by another
+ * process never reached the dashboard that should have shown it, and the
+ * next save from the stale copy could erase it.
+ *
+ * So entry points await this before touching state, and it reads the rows
+ * written since its last read — at most once a second, and one query shared
+ * by every request that arrives meanwhile. A row replaces the copy in memory
+ * unless this process has a change to it that is not saved yet, or is being
+ * saved: that one is newer than the row, and replacing it would undo a live
+ * decision.
+ *
+ * What this does not close: two processes changing the same case within a
+ * second of each other still end with the later save. Everything below this
  * stays synchronous, which is what keeps the tools simple.
  */
-let hydration: Promise<void> | undefined;
+const REFRESH_INTERVAL_MS = 1000;
+let refreshing: Promise<void> | undefined;
+let lastRefreshAt = 0;
+let watermark: Date | undefined;
 
 export function ensureStateLoaded(): Promise<void> {
-  hydration ??= loadAllCaseState()
-    .then((loaded) => {
+  if (refreshing) return refreshing;
+  if (Date.now() - lastRefreshAt < REFRESH_INTERVAL_MS) return Promise.resolve();
+  lastRefreshAt = Date.now();
+  refreshing = loadCaseStateChangedSince(watermark)
+    .then(({ states, latest }) => {
       const { byConversation } = store();
-      for (const [id, state] of loaded) {
-        // Anything written since the process started wins: it is newer than
-        // the row, and overwriting it here would undo a live decision.
-        if (!byConversation.has(id)) byConversation.set(id, heal(state));
+      for (const [id, state] of states) {
+        if (dirty.has(id) || saving.has(id)) continue;
+        byConversation.set(id, heal(state));
       }
+      watermark = latest;
     })
     .catch((cause) => {
       // Already logged in the store. Swallowed here so a database that is
       // down degrades to memory rather than failing every request.
-      console.error("[agent-state] hydration failed", cause);
+      console.error("[agent-state] refresh failed", cause);
+    })
+    .finally(() => {
+      refreshing = undefined;
     });
-  return hydration;
+  return refreshing;
 }
 
 /**
@@ -320,6 +367,8 @@ export function ensureStateLoaded(): Promise<void> {
  * attention flag — and that is one row, not four round trips.
  */
 const dirty = new Set<string>();
+/** Written to Postgres right now: the row may still be older than memory. */
+const saving = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flush(): void {
@@ -336,9 +385,15 @@ export async function flushState(): Promise<void> {
   const ids = [...dirty];
   dirty.clear();
   await Promise.all(
-    ids.map((id) => {
+    ids.map(async (id) => {
       const state = store().byConversation.get(id);
-      return state ? saveCaseState(id, state) : undefined;
+      if (!state) return;
+      saving.add(id);
+      try {
+        await saveCaseState(id, state);
+      } finally {
+        saving.delete(id);
+      }
     }),
   );
 }
@@ -433,7 +488,11 @@ function recomputeAttention(state: AgentState): void {
   const openTask = state.actions.some(
     (a) => a.executor === "human" && a.status === "in_progress",
   );
-  state.needsAttention = openApproval || openTask;
+  // An unanswered close question is a person's to answer too. Without it, any
+  // recompute — an approval decided, a task done — dropped the flag while
+  // the card was still waiting.
+  const openQuestion = Boolean(state.closeSuggestion);
+  state.needsAttention = openApproval || openTask || openQuestion;
   if (!state.needsAttention) state.attentionReason = undefined;
 }
 
@@ -462,16 +521,26 @@ export function createApproval(input: {
   party?: { name: string; detail?: string; contact?: string };
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  urgent?: boolean;
 }): StoredApproval {
   const state = stateFor(input.conversationId);
 
   // One pending approval per action at a time. A guest who writes three times
-  // about the same leak should not produce three identical plumber cards.
+  // about the same leak should not produce three identical plumber cards. The
+  // run loop already turns a repeat into a note for the model (see
+  // `findOpenRequest`); this is the backstop.
   const duplicate = state.approvals.find(
     (approval) =>
       approval.status === "pending" && approval.action === input.action,
   );
-  if (duplicate) return duplicate;
+  if (duplicate) {
+    if (input.urgent && !duplicate.urgent) {
+      duplicate.urgent = true;
+      state.attentionReason = `Urgent: ${duplicate.title}`;
+      touch(input.conversationId);
+    }
+    return duplicate;
+  }
 
   const approval: StoredApproval = {
     ...input,
@@ -481,9 +550,118 @@ export function createApproval(input: {
   };
   state.approvals.push(approval);
   state.needsAttention = true;
-  state.attentionReason = input.title;
+  state.attentionReason = input.urgent ? `Urgent: ${input.title}` : input.title;
   touch(input.conversationId);
   return approval;
+}
+
+function sameSubject(a: string | undefined, b: string | undefined): boolean {
+  // An action stored before subjects were kept has none: treat it as the same
+  // request, because asking a person twice is the worse mistake.
+  if (!a || !b) return true;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/**
+ * A request like this one that is already open on the case.
+ *
+ * Either still waiting for a person to decide, or approved and being carried
+ * out. The model does not see its own earlier turns' tool calls, so without
+ * this it asks again — and once a request has been approved the pending-only
+ * check in `createApproval` lets the repeat through, which is how one dirty
+ * flat produced two calls to the same cleaner.
+ */
+export function findOpenRequest(
+  conversationId: string,
+  action: string,
+  subject?: string,
+):
+  | { kind: "pending"; approval: StoredApproval }
+  | { kind: "in_progress"; action: StoredAction }
+  | undefined {
+  const state = stateFor(conversationId);
+  const approval = state.approvals.find(
+    (candidate) =>
+      candidate.status === "pending" &&
+      candidate.action === action &&
+      sameSubject(candidate.subject, subject),
+  );
+  if (approval) return { kind: "pending", approval };
+  const running = state.actions.find(
+    (candidate) =>
+      candidate.status === "in_progress" &&
+      candidate.action === action &&
+      sameSubject(candidate.subject, subject),
+  );
+  if (running) return { kind: "in_progress", action: running };
+  return undefined;
+}
+
+/**
+ * Take a request back before anyone has decided on it.
+ *
+ * For a guest who says the problem went away. Nothing was sent anywhere while
+ * the request waited, so withdrawing it is safe and needs nobody; it only
+ * clears the card. Returns undefined when there is nothing pending to take
+ * back.
+ */
+export function withdrawApproval(
+  conversationId: string,
+  approvalId: string,
+  reason: string,
+): StoredApproval | undefined {
+  const state = stateFor(conversationId);
+  const approval = state.approvals.find(
+    (candidate) => candidate.id === approvalId,
+  );
+  if (!approval || approval.status !== "pending") return undefined;
+  approval.status = "withdrawn";
+  approval.decidedAt = new Date().toISOString();
+  approval.withdrawnReason = reason;
+  recomputeAttention(state);
+  touch(conversationId);
+  return approval;
+}
+
+/**
+ * What is already open or decided on this case, for the agent to read.
+ *
+ * The model sees the messages but not its own earlier tool calls, so it
+ * cannot otherwise tell that it already asked for a plumber, that the
+ * request was approved, or that a person is on it. Plain lines, newest
+ * last, with the ids `withdraw_request` takes.
+ */
+export function caseRecordFor(conversationId: string): string | undefined {
+  const state = stateFor(conversationId);
+  const lines: string[] = [];
+  for (const approval of state.approvals) {
+    const status =
+      approval.status === "pending"
+        ? "waiting for a person to decide"
+        : approval.status === "approved"
+          ? "approved"
+          : approval.status === "declined"
+            ? "declined by a person"
+            : "withdrawn";
+    lines.push(
+      `- Request ${approval.id}: ${approval.action} (${approval.subject}) — ${status}${approval.urgent ? ", urgent" : ""}`,
+    );
+  }
+  for (const action of state.actions) {
+    const status =
+      action.status === "in_progress"
+        ? action.executor === "human"
+          ? "a person is doing this now"
+          : "under way"
+        : action.status === "done"
+          ? `done${action.update ? `: ${action.update}` : ""}`
+          : `failed${action.update ? `: ${action.update}` : ""}`;
+    lines.push(`- Action ${action.id}: ${action.label} — ${status}`);
+  }
+  if (state.handover && !state.handover.acknowledgedAt) {
+    lines.push(`- Handed to a person (${state.handover.urgency}), not yet picked up`);
+  }
+  return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 export function findApproval(id: string): StoredApproval | undefined {
@@ -519,14 +697,21 @@ export function decideApproval(
   }
 
   const subject = approval.subject.toLowerCase();
-  // A call is work for a person; everything else the agent carries out.
+  // A call is work for a person, and so is anything the agent has no way to
+  // carry out: it cannot change a booking, pay a refund or move a guest —
+  // there is no write access to any of those. Given to the agent, an
+  // approved late check-out sat "in progress" forever, the guest was told it
+  // would be confirmed and never was, and the case could not close.
   const executor: ActionExecutor =
-    approval.channel === "phone" ? "human" : "agent";
+    approval.channel === "phone" || !AGENT_CARRIES_OUT.has(approval.action)
+      ? "human"
+      : "agent";
   const labels = labelFor(approval.action, subject, executor);
   const action: StoredAction = {
     id: randomUUID(),
     conversationId: approval.conversationId,
     action: approval.action,
+    subject: approval.subject,
     executor,
     channel: approval.channel,
     contact: approval.party?.contact,
@@ -554,6 +739,13 @@ export function decideApproval(
   touch(approval.conversationId);
   return { approval, action };
 }
+
+/**
+ * Approved actions the agent can finish itself: an access code it sends once
+ * a person has said yes, and an email to a vendor. Everything else needs a
+ * person, see `decideApproval`.
+ */
+const AGENT_CARRIES_OUT = new Set(["request_access_code", "dispatch_vendor"]);
 
 /** What the guest is told. Describes, never instructs, and promises nothing. */
 function guestLineFor(action: string, subject: string): string {
@@ -602,6 +794,20 @@ function labelFor(
           done: `Sent the ${subject}`,
           guest,
         };
+      case "change_booking":
+        return {
+          running: `Arrange the ${subject}`,
+          done: `Arranged the ${subject}`,
+          guest,
+        };
+      case "offer_compensation":
+        return {
+          running: `Pay the ${subject}`,
+          done: `Paid the ${subject}`,
+          guest,
+        };
+      case "offer_move":
+        return { running: "Arrange the move", done: "Arranged the move", guest };
       default:
         return {
           running: `Handle the ${subject}`,
@@ -915,6 +1121,38 @@ function cleanPhaseTitle(raw: string): string {
   return `${flat.slice(0, PHASE_TITLE_MAX - 1).trimEnd()}…`;
 }
 
+const ARTICLES = new Set(["a", "an", "the"]);
+
+/**
+ * Whether two stage names mean the same stage.
+ *
+ * The agent names stages in its own words and does not always repeat them
+ * exactly: "Investigating heating issue" on one turn, "Investigating the
+ * heating issue" on the next. Compared as written, the second checks off the
+ * first and opens a copy of it, and Progress lists the same step twice.
+ *
+ * So case, spacing, punctuation and English articles are ignored — and
+ * nothing else. Stages that differ by a real word ("Waiting for the
+ * engineer", "Waiting for the guest") are different stages, and a looser
+ * match would merge them and lose the step the case actually took.
+ *
+ * Only for comparing: the stored title stays as the agent wrote it.
+ */
+function samePhase(a: string, b: string): boolean {
+  if (a.toLowerCase() === b.toLowerCase()) return true;
+  const key = (title: string) =>
+    title
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .split(/\s+/)
+      .filter((word) => word && !ARTICLES.has(word))
+      .join(" ");
+  // A name of nothing but articles or punctuation has no key, and two empty
+  // keys would make any two such names one stage.
+  const keyA = key(a);
+  return keyA !== "" && keyA === key(b);
+}
+
 function finishOpenPhase(state: AgentState, at: string): StoredPhase | undefined {
   const open = state.phases.find((phase) => phase.status === "open");
   if (open) {
@@ -958,7 +1196,8 @@ function currentIssue(phases: StoredPhase[]): number {
  * Move the case to the stage the agent names.
  *
  * Naming the stage the case is already at changes nothing, so a repeat costs
- * the panel no duplicate row.
+ * the panel no duplicate row — including a repeat in slightly different
+ * words (see `samePhase`).
  *
  * Naming one on a closed case starts a new issue. The guest has come back
  * with something to do, and a case that is being worked does not belong in
@@ -998,7 +1237,11 @@ export function advancePhase(
     if (state.closedAt) {
       state.closedAt = undefined;
       delete state.progress.closed;
-      state.closeSuggestion = undefined;
+      // The agent's own "is this done?" is answered by the new issue. The
+      // returning-guest question is not: it is asked because of this message.
+      if (state.closeSuggestion?.kind !== "returning") {
+        state.closeSuggestion = undefined;
+      }
       // Only when this is what reopens the case. After an escalation the
       // attention flag is the handover's, and recomputing it from approvals
       // and tasks alone would take an emergency out of Need Attention.
@@ -1016,7 +1259,7 @@ export function advancePhase(
   }
 
   const current = state.phases.find((phase) => phase.status === "open");
-  if (current && current.title.toLowerCase() === title.toLowerCase()) {
+  if (current && samePhase(current.title, title)) {
     return { ok: true, changed: false, current };
   }
 
@@ -1165,6 +1408,40 @@ export function reopenCase(conversationId: string): void {
 }
 
 /** The operator says "not yet". The case stays open and stays theirs. */
+/**
+ * The guest wrote again after a long silence: ask a person about the case.
+ *
+ * After a day or more, a new message is as likely to be a fresh problem — or
+ * a "thanks, all fine" — as more of the old one, and the agent carrying on
+ * as if nothing happened leaves nobody deciding. So the case goes to Need
+ * Attention with the close question on it: close the ticket, or keep it
+ * open. The agent still answers the guest meanwhile.
+ *
+ * When work is still open the case is not over by definition, so there is
+ * nothing to ask; it is flagged with the reason instead.
+ */
+export function askAfterSilence(
+  conversationId: string,
+  quietFor: string,
+): void {
+  const state = stateFor(conversationId);
+  const reason = `The guest wrote again after ${quietFor} without a message.`;
+  if (unfinishedWork(state)) {
+    state.needsAttention = true;
+    state.attentionReason = `Guest wrote again after ${quietFor}`;
+    touch(conversationId);
+    return;
+  }
+  state.closeSuggestion = {
+    reason: `${reason} Is the earlier case finished?`,
+    at: new Date().toISOString(),
+    kind: "returning",
+  };
+  state.needsAttention = true;
+  state.attentionReason = `Guest wrote again after ${quietFor}`;
+  touch(conversationId);
+}
+
 export function dismissCloseSuggestion(conversationId: string): void {
   const state = stateFor(conversationId);
   state.closeSuggestion = undefined;

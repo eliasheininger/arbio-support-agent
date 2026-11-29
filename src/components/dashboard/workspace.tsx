@@ -543,6 +543,9 @@ function WorkspaceView({
   const closeCase = useCallback(() => {
     const conversation = selected;
     if (!conversation) return;
+    // Restored if the close is refused. Not assumed to be manual: the
+    // returning-guest question is asked in auto mode too.
+    const modeBefore = conversation.mode;
     answerClose(conversation);
     setModes((current) => ({ ...current, [conversation.id]: "auto" }));
     void postCase(conversation, { close: true, mode: "auto" }).then((ok) => {
@@ -552,7 +555,7 @@ function WorkspaceView({
         delete next[conversation.id];
         return next;
       });
-      setModes((current) => ({ ...current, [conversation.id]: "manual" }));
+      setModes((current) => ({ ...current, [conversation.id]: modeBefore }));
     });
   }, [selected, answerClose, postCase]);
 

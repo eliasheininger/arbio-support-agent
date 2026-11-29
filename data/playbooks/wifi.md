@@ -4,7 +4,10 @@
 
 ## Steps
 
-1. Send the network name and password again.
+1. If the guest does not have the network name or password, send them again
+   (the password goes through `request_access_code`). If they have it and
+   the connection itself is down, skip this step — resending a password they
+   already typed in fixes nothing.
 2. If the router is in the flat, ask the guest to restart it and re-enter the
    password. `get_apartment` gives the network name and where the router is.
 3. If it still fails, share the wifi of a neighbouring flat where that is
@@ -15,6 +18,10 @@
 5. Offer compensation within the limits.
 
 ## What often goes wrong
+
+- A guest who already restarted the router and re-entered the password has
+  an outage, not an access problem. Raise the repair job, and answer what
+  they asked — a backup connection, a café nearby — in the same message.
 
 - This is not a same-day fix. It is the next working day, and Monday at
   weekends. Do not imply otherwise.

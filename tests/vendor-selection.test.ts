@@ -1,12 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { people } from "@/lib/arbio/data";
-import { listVendors, resolvePerson } from "@/lib/arbio/queries";
+import { people, units } from "@/lib/arbio/data";
+import {
+  getPersonContact,
+  listPeople,
+  listVendors,
+  resolvePerson,
+} from "@/lib/arbio/queries";
 import { TOOLS_BY_NAME } from "@/lib/agent/tools/registry";
 
-const BERLIN_UNIT_ID = "unt-6afae923ccc8"; // Lindenhof Loft 31 (Berlin)
-const VIENNA_UNIT_ID = "unt-b3e7bf0209e2"; // Hofgarten (Wien)
+const BERLIN_UNIT_ID = "unt-6afae923ccc8"; // Lindenhof Balcony 21 (Berlin)
+const VIENNA_UNIT_ID = "unt-a3bd2dc97b50"; // Hofgarten Classic 3 (Wien)
 
 async function runTool(
   name: string,
@@ -157,5 +162,199 @@ describe("vendor listing and selection", () => {
     assert.equal(outcome.proposal.party?.name, "Locksmith");
     assert.equal(outcome.proposal.party?.detail, "No vendor chosen yet");
     assert.equal(outcome.proposal.party?.contact, undefined);
+    const callFact = outcome.proposal.facts.find((f) => f.label === "You call");
+    assert.equal(callFact?.value, "No number on file");
+  });
+
+  it("find_team_or_vendor inherits Vienna city, handles missing/unknown unitId, and separates vendors from teamsAndStaff", async () => {
+    const vienna = await runTool(
+      "find_team_or_vendor",
+      {},
+      { conversationId: "test-conv", unitId: VIENNA_UNIT_ID },
+    );
+    assert.equal(vienna.kind, "result");
+    const viennaOut = vienna.output as {
+      apartmentArea?: { city?: string; country?: string; address?: string };
+      vendors: { id: string; type?: string }[];
+      teamsAndStaff: { id: string; type?: string }[];
+    };
+    assert.equal(viennaOut.apartmentArea?.city, "Wien");
+    assert.ok(viennaOut.apartmentArea?.address, "expected inherited street address");
+
+    const vendorIds = new Set(viennaOut.vendors.map((v) => v.id));
+    for (const staff of viennaOut.teamsAndStaff) {
+      assert.ok(!vendorIds.has(staff.id), `duplicate entry ${staff.id} in teamsAndStaff`);
+      assert.notEqual(staff.type, "Tool");
+      assert.notEqual(staff.type, "System");
+    }
+
+    const noUnit = await runTool(
+      "find_team_or_vendor",
+      {},
+      { conversationId: "test-conv" },
+    );
+    assert.equal(noUnit.kind, "result");
+    const noUnitOut = noUnit.output as {
+      apartmentArea?: unknown;
+      vendors: unknown[];
+    };
+    assert.equal(noUnitOut.apartmentArea, undefined);
+    assert.equal(noUnitOut.vendors.length, listVendors().length);
+
+    const unknownUnit = await runTool(
+      "find_team_or_vendor",
+      {},
+      { conversationId: "test-conv", unitId: "unt-does-not-exist" },
+    );
+    assert.equal(unknownUnit.kind, "result");
+    assert.equal(
+      (unknownUnit.output as { apartmentArea?: unknown }).apartmentArea,
+      undefined,
+    );
+
+    // Every unit in the dataset resolves an inherited city/area.
+    for (const unit of units()) {
+      const res = await runTool(
+        "find_team_or_vendor",
+        {},
+        { conversationId: "test-conv", unitId: unit.resourceId },
+      );
+      assert.equal(res.kind, "result");
+      const city = (res.output as { apartmentArea?: { city?: string } })
+        .apartmentArea?.city;
+      assert.ok(
+        city === "Berlin" || city === "Wien",
+        `expected Berlin or Wien for ${unit.resourceId}, got ${String(city)}`,
+      );
+    }
+  });
+
+  it("listPeople orders external vendors first and excludes Tool/System entries", () => {
+    const vendors = listVendors();
+    const directory = listPeople();
+
+    assert.ok(vendors.length > 0);
+    assert.deepEqual(
+      directory.slice(0, vendors.length).map((p) => p.id),
+      vendors.map((v) => v.id),
+      "expected external vendors to appear first in listPeople()",
+    );
+    for (const entry of directory) {
+      assert.notEqual(entry.type, "Tool");
+      assert.notEqual(entry.type, "System");
+    }
+
+    // Tool and System entries cannot be resolved even by exact ID or name.
+    for (const excluded of people().filter(
+      (p) => p.type === "Tool" || p.type === "System",
+    )) {
+      assert.equal(resolvePerson({ id: excluded._id }), undefined);
+      assert.equal(resolvePerson({ name: excluded.name }), undefined);
+    }
+  });
+
+  it("resolvePerson prefers exact vendorId, falls back to vendorName on bogus id, and handles unknown vendors", async () => {
+    const wagner = resolvePerson({ name: "Installateur Wagner" });
+    const kowalczyk = resolvePerson({ name: "Haustechnik Kowalczyk" });
+    assert.ok(wagner && kowalczyk);
+
+    // Exact vendorId wins even if vendorName names someone else.
+    const byId = resolvePerson({ id: wagner.id, name: kowalczyk.name });
+    assert.equal(byId?.id, wagner.id);
+    assert.equal(byId?.city, "Wien");
+
+    // Unknown vendorId falls back to vendorName.
+    const fallback = resolvePerson({
+      id: "nonexistent-id-123",
+      name: "ElektroBlitz Berlin",
+    });
+    assert.equal(fallback?.name, "ElektroBlitz Berlin");
+    assert.equal(fallback?.city, "Berlin");
+
+    // Completely unknown vendor preserves provided name cleanly with no contact.
+    const outcome = await runTool(
+      "dispatch_vendor",
+      {
+        trade: "Locksmith",
+        reason: "Front door lock jammed.",
+        urgency: "urgent",
+        channel: "email",
+        vendorId: "unknown-id",
+        vendorName: "Schlüsseldienst Mitte",
+      },
+      { conversationId: "test-conv", unitId: BERLIN_UNIT_ID },
+    );
+    assert.equal(outcome.kind, "needs_approval");
+    assert.equal(outcome.proposal.party?.name, "Schlüsseldienst Mitte");
+    assert.equal(outcome.proposal.party?.detail, "Locksmith");
+    assert.equal(outcome.proposal.party?.contact, undefined);
+    const emailFact = outcome.proposal.facts.find((f) => f.label === "Agent emails");
+    assert.equal(emailFact?.value, "No address on file");
+  });
+
+  it("getPersonContact resolves by ID or name and returns undefined for missing channels", () => {
+    const kowalczyk = resolvePerson({ name: "Haustechnik Kowalczyk" });
+    assert.ok(kowalczyk);
+    assert.equal(getPersonContact(kowalczyk.id, "phone"), kowalczyk.phone);
+    assert.equal(getPersonContact(kowalczyk.id, "email"), kowalczyk.email);
+    assert.equal(getPersonContact("Haustechnik Kowalczyk", "phone"), kowalczyk.phone);
+
+    // Lena Hartmann has only an email contact on file, no phone number.
+    assert.ok(getPersonContact("Lena Hartmann", "email"));
+    assert.equal(getPersonContact("Lena Hartmann", "phone"), undefined);
+  });
+
+  it("dispatch_vendor description never leaks any raw contact value from people.json", () => {
+    const tool = TOOLS_BY_NAME.get("dispatch_vendor");
+    assert.ok(tool);
+    for (const person of people()) {
+      for (const contact of (person.contacts ?? []) as { value?: string }[]) {
+        if (contact.value) {
+          assert.ok(
+            !tool.description.includes(contact.value),
+            `dispatch_vendor description leaked raw contact ${contact.value}`,
+          );
+        }
+      }
+    }
+  });
+
+  it("tool describe() formats vendor metadata and indefinite articles cleanly", async () => {
+    const findTool = TOOLS_BY_NAME.get("find_team_or_vendor");
+    const dispatchTool = TOOLS_BY_NAME.get("dispatch_vendor");
+    assert.ok(findTool && dispatchTool);
+
+    const findOutcome = await runTool(
+      "find_team_or_vendor",
+      {},
+      { conversationId: "test-conv", unitId: BERLIN_UNIT_ID },
+    );
+    const findDesc = findTool.describe({}, findOutcome);
+    assert.equal(findDesc.doneTitle, "Loaded vendors & teams");
+    assert.equal(findDesc.description, `${listVendors().length} vendors · Berlin`);
+
+    const elektro = resolvePerson({ name: "ElektroBlitz Berlin" });
+    assert.ok(elektro);
+    const dispatchDesc = dispatchTool.describe({
+      trade: "Electrician",
+      channel: "email",
+      vendorId: elektro.id,
+    });
+    assert.equal(dispatchDesc.doneTitle, "Requested vendor dispatch");
+    assert.equal(dispatchDesc.description, "Email electrician · ElektroBlitz Berlin");
+
+    const dispatchOutcome = await runTool(
+      "dispatch_vendor",
+      {
+        trade: "Electrician",
+        reason: "Kitchen circuit breaker keeps tripping.",
+        urgency: "high",
+        channel: "email",
+        vendorId: elektro.id,
+      },
+      { conversationId: "test-conv", unitId: BERLIN_UNIT_ID },
+    );
+    assert.equal(dispatchOutcome.kind, "needs_approval");
+    assert.equal(dispatchOutcome.proposal.title, "Agent wants to email an electrician");
   });
 });

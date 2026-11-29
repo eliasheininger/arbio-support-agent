@@ -149,6 +149,7 @@ describe("READING_TOOLS against the registry", () => {
     const actingAuto = new Set([
       "verify_booking",
       "raise_job",
+      "withdraw_request",
       "escalate_to_human",
       "close_case",
       PROGRESS_TOOL,

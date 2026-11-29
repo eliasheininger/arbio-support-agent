@@ -217,7 +217,10 @@ describe("Security invariant 4: code-enforced gating, handover, and closure guar
         ],
         ["offer_move", { reason: "No heating until Monday", nights: 2 }],
         ["change_booking", { change: "late_checkout", detail: "until 14:00" }],
-        ["change_booking", { change: "extend_stay", detail: "2 nights" }],
+        [
+          "change_booking",
+          { change: "extend_stay", detail: "2 nights", newCheckOutDate: "2099-01-03" },
+        ],
         ["change_booking", { change: "early_checkin", detail: "09:00" }],
         ["contact_owner", { subject: "Boiler replacement", reason: "Over budget" }],
       ];

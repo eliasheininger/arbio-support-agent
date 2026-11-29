@@ -12,6 +12,7 @@
 import { snapshotNow } from "@/lib/arbio/data";
 import {
   checkAvailability,
+  getReservation,
   earlyCheckInReady,
   getJobsForUnit,
   getLocksForUnit,
@@ -48,6 +49,7 @@ import {
   recordVerificationFailure,
   recordVerifiedBooking,
   suggestClose,
+  withdrawApproval,
 } from "../state";
 import {
   asNumber,
@@ -938,10 +940,84 @@ const raiseJob: ToolDefinition = {
   },
 };
 
+const withdrawRequest: ToolDefinition = {
+  name: "withdraw_request",
+  description:
+    "Take back a request on this case that the guest no longer needs — they say the leak stopped, they found the key, they no longer want the late check-out. Use the id from the case record. A request still waiting for a decision is withdrawn at once, since nothing has gone out. One already approved and under way cannot be stopped by you: this tells a person to stop it. Never tell the guest something is cancelled until this has run.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      id: {
+        type: "string",
+        description: "The Request or Action id from the case record.",
+      },
+      reason: {
+        type: "string",
+        description: "Why it is no longer needed, in the guest's terms.",
+      },
+    },
+    required: ["id", "reason"],
+  },
+  describe(args, outcome) {
+    const out = outputRecord(outcome);
+    return {
+      runningTitle: "Withdrawing request",
+      doneTitle:
+        out?.status === "withdrawn"
+          ? "Withdrew request"
+          : out?.status === "person_asked_to_stop"
+            ? "Asked a person to stop it"
+            : "Tried to withdraw request",
+      description: asString(args.reason) || undefined,
+    };
+  },
+  execute(args, context) {
+    const id = asString(args.id);
+    const reason = asString(args.reason, "No longer needed");
+    const state = getAgentState(context.conversationId);
+
+    if (state.approvals.some((approval) => approval.id === id)) {
+      const withdrawn = withdrawApproval(context.conversationId, id, reason);
+      return result(
+        withdrawn
+          ? {
+              status: "withdrawn",
+              tellGuest:
+                "The request is cancelled; nobody was sent and nothing was charged.",
+            }
+          : {
+              error:
+                "That request was already decided, so it cannot be withdrawn. If it was approved, use the Action id instead.",
+            },
+      );
+    }
+
+    const action = state.actions.find((candidate) => candidate.id === id);
+    if (action && action.status === "in_progress") {
+      // Approved work may already have reached a vendor. Only a person can
+      // call it off, so this puts it on their desk rather than pretending.
+      flagForAttention(
+        context.conversationId,
+        `Stop "${action.label}": ${reason}`,
+      );
+      return result({
+        status: "person_asked_to_stop",
+        tellGuest:
+          "A colleague has been asked to call it off. Do not say it is cancelled yet.",
+      });
+    }
+    if (action) {
+      return result({ error: `That action is already ${action.status}.` });
+    }
+    return result({ error: `No request or action with id ${id} on this case.` });
+  },
+};
+
 const escalate: ToolDefinition = {
   name: "escalate_to_human",
   description:
-    "Hand the conversation to a person and stop answering. Use it for anything dangerous (gas, smoke, fire, flooding, electrical faults, a break-in, an injury, a child locked in), anything legal or about a complaint against Arbio, and whenever you are out of your depth. Say to the guest that a colleague is taking over. This is never the wrong call.",
+    "Hand the conversation to a person and stop answering it yourself. Use it for anything dangerous (gas, smoke, fire, flooding, electrical faults, a break-in, an injury, a child locked in), anything legal or about a complaint against Arbio, when the guest insists on a person, and whenever you are genuinely out of your depth. Say to the guest that a colleague is taking over. Not for a question you have answered from a house rule or the knowledge base — a no-pets rule, parking, check-in times: answer it and keep the conversation, and only hand over if the guest then asks for an exception. Not for a fault, a cleaning problem or a missing item that raise_job or a gated tool covers: use those and stay with the guest. Handing over takes the agent off the conversation, so a needless one leaves the guest waiting for a person.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -1224,6 +1300,7 @@ const dispatchVendor: ToolDefinition = {
             ? `Someone needs to call ${anArticle(trade)}`
             : `Agent wants to email ${anArticle(trade)}`,
         rationale: asString(args.reason),
+        urgent: args.urgency === "urgent",
         channel,
         party: {
           name: resolvedName || trade,
@@ -1338,7 +1415,7 @@ const offerCompensation: ToolDefinition = {
 const requestAccessCode: ToolDefinition = {
   name: "request_access_code",
   description:
-    "Ask to send the guest a door code, key box code or the Wi-Fi password. Always a human decision, because anyone can claim to be the guest over WhatsApp. Never guess or repeat a code from memory — you are not given them.",
+    "Ask to send the guest a door code, key box code or the Wi-Fi password. Always a human decision, because anyone can claim to be the guest over WhatsApp. Never guess or repeat a code from memory — you are not given them. Only when the guest is missing the code or password: a Wi-Fi that is down for a guest who already has the password is a fault, not an access question — raise_job or dispatch_vendor for it instead.",
   gate: "approval",
   parameters: {
     type: "object",
@@ -1350,6 +1427,11 @@ const requestAccessCode: ToolDefinition = {
       reason: {
         type: "string",
         description: "Why the guest needs it and what was already tried.",
+      },
+      urgent: {
+        type: "boolean",
+        description:
+          "True when the guest is shut out right now — standing outside, at night, with children, in the cold. It tells the operator this cannot wait in the queue.",
       },
     },
     required: ["what", "reason"],
@@ -1375,6 +1457,7 @@ const requestAccessCode: ToolDefinition = {
         subject: what,
         title: `Agent wants to send the ${what}`,
         rationale: asString(args.reason),
+        urgent: args.urgent === true,
         facts: [
           { label: "Requested", value: what },
           {
@@ -1456,6 +1539,11 @@ const changeBooking: ToolDefinition = {
         type: "string",
         description: "e.g. 'until 14:00' or '2 extra nights'.",
       },
+      newCheckOutDate: {
+        type: "string",
+        description:
+          "For extend_stay: the new check-out date, YYYY-MM-DD. Required, so the flat can be checked for those nights.",
+      },
       reason: { type: "string" },
     },
     required: ["change", "detail"],
@@ -1504,6 +1592,41 @@ const changeBooking: ToolDefinition = {
         });
       }
     }
+    // An extension only works if the guest's own flat is free for the extra
+    // nights. When it is not, the answer is a move, and asking a person to
+    // approve an extension of a flat someone else has booked wastes their
+    // decision. Checked here, not left to the prompt.
+    if (rawChange === "extend_stay") {
+      const until = asString(args.newCheckOutDate);
+      if (!until) {
+        return result({
+          error:
+            "newCheckOutDate (YYYY-MM-DD) is required for extend_stay, so the apartment can be checked for those nights.",
+        });
+      }
+      const departure = context.reservationId
+        ? getReservation(context.reservationId)?.departureDate
+        : undefined;
+      if (departure && context.unitId && until > departure) {
+        const free = checkAvailability({
+          fromDate: departure,
+          toDate: until,
+          currentUnitId: context.unitId,
+          currentReservationId: context.reservationId,
+          includeAlternatives: false,
+        });
+        const current = free.ok
+          ? (free.data.currentUnit as { available?: boolean } | undefined)
+          : undefined;
+        if (current?.available === false) {
+          return result({
+            error:
+              "The guest's apartment is booked by someone else for some of those nights, so the stay cannot be extended in place. Look for another apartment with check_availability and propose offer_move instead.",
+          });
+        }
+      }
+    }
+
     return {
       kind: "needs_approval",
       proposal: {
@@ -1578,6 +1701,7 @@ export const TOOLS: ToolDefinition[] = [
   getLockStatus,
   findTeam,
   raiseJob,
+  withdrawRequest,
   escalate,
   closeTheCase,
   updateProgress,

@@ -94,7 +94,7 @@ Copy `.env.example` to `.env.local`. The app degrades gracefully when optional k
 * `GRADIUM_API_KEY` — enables WhatsApp voice-note transcription.
 * `TAVILY_API_KEY` — enables live `search_web` tool.
 * `WHATSAPP_*` / `VONAGE_*` — connects a live WhatsApp number (defaults to local mock mode for `/simulator`).
-* `DASHBOARD_PASSWORD` — required in production (`NODE_ENV=production`) to protect the dashboard and API routes.
+* `DASHBOARD_PASSWORD` — required in production (`NODE_ENV=production`) to protect the dashboard and API routes. Operators type it on `/login`; scripts send it as `Authorization: Bearer <password>`.
 * `COMPENSATION_AUTO_LIMIT_EUR` — optional euro threshold for auto-approved compensation (default `0`, meaning all compensation requires human approval).
 
 ### Scripts

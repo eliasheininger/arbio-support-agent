@@ -239,6 +239,7 @@ function toApproval(
     party: pending.party,
     channel: pending.channel,
     facts: pending.facts,
+    urgent: pending.urgent,
     status: "pending",
   };
 }
@@ -267,9 +268,6 @@ export function toDashboardConversation(
   stored: StoredConversationWithAgent,
 ): DashboardConversation {
   const messages = stored.messages.map(toMessage);
-  const last = stored.messages[stored.messages.length - 1];
-  const awaitingReply = last?.direction === "inbound";
-
   // Needing attention means a person has to do something: an approval is
   // waiting, or the agent handed over. Not simply "the guest spoke last" —
   // the agent answers on its own, so that would mark everything.
@@ -285,7 +283,6 @@ export function toDashboardConversation(
       stored.profileName ||
       `+${stored.waId}`,
     status: closed ? "closed" : needsAttention ? "needs_attention" : "ongoing",
-    unread: !closed && (needsAttention || awaitingReply),
     // Read from the agent state rather than assumed: the handover is a
     // server-side fact now, so it survives a reload and the agent obeys it.
     mode: stored.agent?.mode ?? "auto",
