@@ -38,9 +38,16 @@ export interface Meta {
 export interface Property {
   resourceId: string;
   pmsId: string;
+  layer?: string;
+  parent?: string | null;
   city?: string;
   country?: string;
   nearby?: unknown;
+  houseRules?: unknown;
+  accessInfo?: {
+    parking?: unknown;
+    checkInSteps?: CheckInStep[];
+  } | null;
   operationalInfo?: unknown;
 }
 
@@ -62,6 +69,20 @@ export interface CheckInStep {
     additionalInfo?: string | null;
   } | null;
   additionalInfo?: string | null;
+}
+
+export interface EquipmentItem {
+  resourceId?: string;
+  type?: string;
+  name?: string;
+  description?: string | null;
+  location?: string | null;
+  brand?: string | null;
+  model?: string | null;
+  status?: string | null;
+  statusNote?: string | null;
+  notes?: string | null;
+  suppressed?: boolean;
 }
 
 export interface Unit {
@@ -91,8 +112,11 @@ export interface Unit {
     } | null;
   };
   houseRules?: unknown;
-  equipmentAndAmenities?: unknown;
-  accessInfo?: { checkInSteps?: CheckInStep[] } | null;
+  equipmentAndAmenities?: EquipmentItem[];
+  accessInfo?: {
+    parking?: unknown;
+    checkInSteps?: CheckInStep[];
+  } | null;
   pointOfContacts?: unknown;
   operationalInfo?: unknown;
 }
@@ -124,10 +148,17 @@ export interface Reservation {
   };
 }
 
+export interface KnowledgeLink {
+  resourceType?: string;
+  resourceId?: string;
+  linkMode?: string;
+}
+
 export interface KnowledgeEntry {
   resourceId: string;
   status?: string;
   aiEligible?: boolean;
+  links?: KnowledgeLink[];
   latestRevision?: {
     title?: string;
     summary?: string | null;

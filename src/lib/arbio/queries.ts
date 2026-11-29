@@ -17,11 +17,13 @@
 
 import {
   type AccessCode,
+  type CheckInStep,
   type Job,
   type Person,
   type Property,
   type Reservation,
   type SmartLockDevice,
+  type Unit,
   jobs,
   knowledge,
   people,
@@ -133,6 +135,17 @@ export function findReservationsByPhone(waId: string): ReservationView[] {
 /* Units and properties                                                       */
 /* -------------------------------------------------------------------------- */
 
+export interface EquipmentView {
+  name?: string;
+  type?: string;
+  location?: string | null;
+  brand?: string | null;
+  model?: string | null;
+  status?: string | null;
+  statusNote?: string | null;
+  notes?: string | null;
+}
+
 export interface UnitView {
   unitId: string;
   name?: string;
@@ -145,10 +158,16 @@ export interface UnitView {
   maxPetsAllowed?: number;
   facilities?: Record<string, string | null>;
   technical?: Record<string, string | null>;
+  /** Inherited from unit -> building -> property -> city (closest wins). */
+  houseRules?: unknown;
+  /** Inherited parking instructions, if any. */
+  parking?: unknown;
+  /** Appliances and equipment with their current operational status. */
+  equipmentAndAmenities: EquipmentView[];
   /** The network name only. The password is a secret, not a fact. */
   wifiSsid?: string;
   routerLocation?: string;
-  /** How to get in, with every code stripped out. */
+  /** How to get in (property gate -> building door -> flat door), with every code stripped out. */
   accessSteps: {
     name?: string;
     accessPoint?: string;
@@ -158,9 +177,60 @@ export interface UnitView {
   }[];
 }
 
+/**
+ * Walks unit -> building -> property -> city, returning ancestors closest-first.
+ *
+ * The dataset stores fields per layer (README.md, "Inheritance"): a unit
+ * inherits check-in steps, house rules, and parking from its building,
+ * property, and city, with its own values winning.
+ */
+function ancestorsForUnit(unit: Unit): Property[] {
+  if (!unit.parent) return [];
+  const byPmsId = new Map(properties().map((p) => [p.pmsId, p]));
+  const chain: Property[] = [];
+  const seen = new Set<string>();
+  let node: Property | undefined = byPmsId.get(unit.parent);
+  while (node && !seen.has(node.resourceId)) {
+    seen.add(node.resourceId);
+    chain.push(node);
+    node = node.parent ? byPmsId.get(node.parent) : undefined;
+  }
+  return chain;
+}
+
+/** All check-in steps from city -> property -> building -> unit, ordered. */
+function inheritedCheckInSteps(unit: Unit): CheckInStep[] {
+  const layers = [
+    ...ancestorsForUnit(unit).reverse(),
+    unit,
+  ];
+  const combined: { layerIndex: number; step: CheckInStep }[] = [];
+  layers.forEach((layer, layerIndex) => {
+    for (const step of layer.accessInfo?.checkInSteps ?? []) {
+      combined.push({ layerIndex, step });
+    }
+  });
+  return combined
+    .sort(
+      (a, b) =>
+        (a.step.order ?? 999) - (b.step.order ?? 999) ||
+        a.layerIndex - b.layerIndex,
+    )
+    .map((entry) => entry.step);
+}
+
 export function getUnit(unitId: string): UnitView | undefined {
   const unit = units().find((u) => u.resourceId === unitId);
   if (!unit) return undefined;
+
+  const ancestors = ancestorsForUnit(unit);
+  const houseRules =
+    unit.houseRules ??
+    ancestors.find((ancestor) => ancestor.houseRules != null)?.houseRules;
+  const parking =
+    unit.accessInfo?.parking ??
+    ancestors.find((ancestor) => ancestor.accessInfo?.parking != null)
+      ?.accessInfo?.parking;
 
   return {
     unitId: unit.resourceId,
@@ -174,18 +244,29 @@ export function getUnit(unitId: string): UnitView | undefined {
     maxPetsAllowed: unit.maxPetsAllowed,
     facilities: unit.profile?.facilities,
     technical: unit.profile?.technical,
+    houseRules,
+    parking,
+    equipmentAndAmenities: (unit.equipmentAndAmenities ?? [])
+      .filter((item) => !item.suppressed)
+      .map((item) => ({
+        name: item.name,
+        type: item.type,
+        location: item.location ?? null,
+        brand: item.brand ?? null,
+        model: item.model ?? null,
+        status: item.status ?? null,
+        statusNote: item.statusNote ?? null,
+        notes: item.notes ?? null,
+      })),
     wifiSsid: unit.profile?.wifiDetails?.ssid,
     routerLocation: unit.profile?.wifiDetails?.routerLocation,
-    accessSteps: (unit.accessInfo?.checkInSteps ?? [])
-      .slice()
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-      .map((step) => ({
-        name: step.name,
-        accessPoint: step.accessPoint,
-        method: step.accessMethods?.[0]?.type,
-        instructions: step.accessMethods?.[0]?.instructions ?? null,
-        note: step.additionalInfo ?? null,
-      })),
+    accessSteps: inheritedCheckInSteps(unit).map((step) => ({
+      name: step.name,
+      accessPoint: step.accessPoint,
+      method: step.accessMethods?.[0]?.type,
+      instructions: step.accessMethods?.[0]?.instructions ?? null,
+      note: step.additionalInfo ?? null,
+    })),
   };
 }
 
@@ -194,24 +275,18 @@ export interface PropertyView {
   city?: string;
   country?: string;
   nearby?: unknown;
+  houseRules?: unknown;
   operationalInfo?: unknown;
 }
 
 /** Walks unit -> building -> property. The dataset nests city/property/building. */
 export function getPropertyForUnit(unitId: string): PropertyView | undefined {
   const unit = units().find((u) => u.resourceId === unitId);
-  if (!unit?.parent) return undefined;
+  if (!unit) return undefined;
 
-  const byPmsId = new Map(properties().map((p) => [p.pmsId, p]));
-  let node: Property | undefined = byPmsId.get(unit.parent);
-
-  // Climb until the ancestor that is a property rather than a building or city.
-  while (node) {
-    const layer = (node as Property & { layer?: string }).layer;
-    if (layer === "property") break;
-    const parent = (node as Property & { parent?: string }).parent;
-    node = parent ? byPmsId.get(parent) : undefined;
-  }
+  const node = ancestorsForUnit(unit).find(
+    (ancestor) => ancestor.layer === "property",
+  );
   if (!node) return undefined;
 
   return {
@@ -219,6 +294,7 @@ export function getPropertyForUnit(unitId: string): PropertyView | undefined {
     city: node.city,
     country: node.country,
     nearby: node.nearby,
+    houseRules: node.houseRules,
     operationalInfo: node.operationalInfo,
   };
 }
@@ -241,20 +317,50 @@ export interface KnowledgeHit {
  * marks which articles the business is willing to have an agent repeat, and
  * that flag is the whole point of it existing.
  *
- * Scoring is deliberately dumb word overlap. A hackathon does not need
- * embeddings to find "wifi" in eighteen articles.
+ * When `unitId` is known, entries linked to a different unit/building/property/
+ * city are excluded so the agent never quotes another building's manual.
  */
-export function searchKnowledge(query: string, limit = 3): KnowledgeHit[] {
+export function searchKnowledge(
+  query: string,
+  limitOrOptions: number | { unitId?: string; limit?: number } = 3,
+): KnowledgeHit[] {
+  const limit =
+    typeof limitOrOptions === "number"
+      ? limitOrOptions
+      : (limitOrOptions.limit ?? 3);
+  const unitId =
+    typeof limitOrOptions === "number" ? undefined : limitOrOptions.unitId;
+
   const terms = query
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((term) => term.length > 2);
   if (terms.length === 0) return [];
 
+  const unit = unitId ? units().find((u) => u.resourceId === unitId) : undefined;
+  const scopeIds = unit
+    ? new Set([unit.resourceId, ...ancestorsForUnit(unit).map((a) => a.resourceId)])
+    : undefined;
+
   return knowledge()
     .filter(
       (entry) => entry.aiEligible === true && entry.status === "published",
     )
+    .filter((entry) => {
+      if (!scopeIds || !entry.links || entry.links.length === 0) return true;
+      const excluded = entry.links.some(
+        (link) =>
+          link.linkMode === "exclude" &&
+          link.resourceId !== undefined &&
+          scopeIds.has(link.resourceId),
+      );
+      if (excluded) return false;
+      const includes = entry.links.filter((link) => link.linkMode !== "exclude");
+      if (includes.length === 0) return true;
+      return includes.some(
+        (link) => link.resourceId !== undefined && scopeIds.has(link.resourceId),
+      );
+    })
     .map((entry) => {
       const haystack = [
         entry.latestRevision?.title,
@@ -265,11 +371,21 @@ export function searchKnowledge(query: string, limit = 3): KnowledgeHit[] {
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
-      const score = terms.reduce(
+      const termScore = terms.reduce(
         (total, term) => total + (haystack.includes(term) ? 1 : 0),
         0,
       );
-      return { entry, score };
+      // Prefer narrower scope on ties: unit > property > city > global.
+      const specificity =
+        unit && entry.links?.some((l) => l.resourceId === unit.resourceId)
+          ? 0.3
+          : scopeIds &&
+              entry.links?.some(
+                (l) => l.resourceId !== undefined && scopeIds.has(l.resourceId),
+              )
+            ? 0.15
+            : 0;
+      return { entry, score: termScore > 0 ? termScore + specificity : 0 };
     })
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score)
@@ -347,11 +463,12 @@ function toLockView(device: SmartLockDevice): LockView {
   };
 }
 
-/** Lock health for a flat: flat battery and "last seen" explain most lockouts. */
+/** Lock health for a flat and its building/gate doors: flat battery and "last seen" explain most lockouts. */
 export function getLocksForUnit(unitId: string): LockView[] {
   const unit = units().find((u) => u.resourceId === unitId);
+  if (!unit) return [];
   const ids = new Set(
-    (unit?.accessInfo?.checkInSteps ?? [])
+    inheritedCheckInSteps(unit)
       .map((step) => step.lock?.smartLockResourceId)
       .filter((id): id is string => Boolean(id)),
   );
@@ -374,6 +491,43 @@ export function getAccessCodesForReservation(
   return smartLocks().accessCodes.filter(
     (code) => code.reservationResourceId === reservationId,
   );
+}
+
+/**
+ * Secret: Wi-Fi network name and password for an apartment.
+ *
+ * Only called after a human approves `request_access_code` for `wifi_password`.
+ */
+export function getWifiCredentialsForUnit(
+  unitId: string,
+): { ssid: string; password: string } | undefined {
+  const unit = units().find((u) => u.resourceId === unitId);
+  const wifi = unit?.profile?.wifiDetails;
+  if (!wifi?.ssid || !wifi?.password) return undefined;
+  return { ssid: wifi.ssid, password: wifi.password };
+}
+
+/**
+ * Secret: key box code (if stored on the unit or building check-in steps).
+ *
+ * Only called after a human approves `request_access_code` for `key_box_code`.
+ */
+export function getKeyBoxCodeForUnit(
+  unitId: string,
+): { code: string; instructions?: string | null } | undefined {
+  const unit = units().find((u) => u.resourceId === unitId);
+  if (!unit) return undefined;
+  const step = inheritedCheckInSteps(unit).find(
+    (candidate) =>
+      candidate.lock?.defaultCode &&
+      (candidate.lock.storageType === "keybox" ||
+        candidate.accessMethods?.some((m) => m.type === "key_box")),
+  );
+  if (!step?.lock?.defaultCode) return undefined;
+  return {
+    code: step.lock.defaultCode,
+    instructions: step.accessMethods?.[0]?.instructions ?? null,
+  };
 }
 
 export interface PersonView {

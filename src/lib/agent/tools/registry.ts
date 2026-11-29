@@ -185,10 +185,10 @@ const searchKnowledgeBase: ToolDefinition = {
     },
     required: ["query"],
   },
-  execute(args) {
+  execute(args, context) {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
-    const hits = searchKnowledge(query);
+    const hits = searchKnowledge(query, { unitId: context.unitId });
     return result(
       hits.length > 0
         ? { hits }
@@ -272,7 +272,7 @@ const raiseJob: ToolDefinition = {
   parameters: {
     type: "object",
     properties: {
-      department: { type: "string", enum: ["maintenance", "cleaning"] },
+      department: { type: "string", enum: ["maintenance", "housekeeping"] },
       summary: {
         type: "string",
         description: "One line, as a technician would read it.",
@@ -667,13 +667,19 @@ const changeBooking: ToolDefinition = {
       const todaysJobs = getJobsForUnit(context.unitId, 30).filter(
         (job) => job.scheduledDate === today,
       );
-      const cleaning = todaysJobs.find((job) => job.department === "cleaning");
+      const cleaning = todaysJobs.find(
+        (job) =>
+          job.department === "housekeeping" || job.department === "cleaning",
+      );
       const repairPlanned = todaysJobs.some(
-        (job) => job.department === "maintenance" && job.status !== "Finished",
+        (job) =>
+          job.department === "maintenance" &&
+          job.status?.toLowerCase() !== "finished",
       );
       const cleaningDone =
         cleaning !== undefined &&
-        (cleaning.status === "Finished" || Boolean(cleaning.finishedAt));
+        (cleaning.status?.toLowerCase() === "finished" ||
+          Boolean(cleaning.finishedAt));
 
       if (cleaningDone && !repairPlanned) {
         const beforeNoon = snapshotNow().getHours() < 12;
