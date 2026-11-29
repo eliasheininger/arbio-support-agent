@@ -950,14 +950,27 @@ export function advancePhase(
   const state = stateFor(conversationId);
   const now = new Date().toISOString();
 
-  if (state.closedAt) {
+  // The last issue has ended when the case is closed — or when its last
+  // stage is still the close although something has reopened the case since.
+  // An escalation does that: `recordHandover` clears the close so an
+  // emergency cannot stay filed under Closed, but names nothing, and the
+  // stage the agent then names starts a new issue, not more of the old one.
+  // An operator's reopen is the other way round on purpose: it adds a
+  // "Reopened" stage, so the close is no longer last and the issue goes on.
+  const ended = state.phases.at(-1)?.kind === "closed";
+  if (state.closedAt || ended) {
     // Everything after the close belongs to the new issue, including the
-    // lookups this turn made before it named the stage.
+    // calls this turn made before it named the stage.
     const closed = state.phases.findLast((phase) => phase.kind === "closed");
-    state.closedAt = undefined;
-    delete state.progress.closed;
-    state.closeSuggestion = undefined;
-    recomputeAttention(state);
+    if (state.closedAt) {
+      state.closedAt = undefined;
+      delete state.progress.closed;
+      state.closeSuggestion = undefined;
+      // Only when this is what reopens the case. After an escalation the
+      // attention flag is the handover's, and recomputing it from approvals
+      // and tasks alone would take an emergency out of Need Attention.
+      recomputeAttention(state);
+    }
     const next = addPhase(state, {
       title,
       status: "open",

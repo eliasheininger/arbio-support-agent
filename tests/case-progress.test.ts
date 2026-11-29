@@ -12,6 +12,7 @@ import {
   finishToolStep,
   getAgentState,
   PHASE_TITLE_MAX,
+  recordHandover,
   reopenCase,
   startToolStep,
   type AgentState,
@@ -154,6 +155,42 @@ describe("case stages", () => {
         ["Closed", 1],
         ["Fixing the Wi-Fi", 2],
       ],
+    );
+  });
+
+  it("starts a new issue when an escalation reopened the closed case first", () => {
+    const id = randomUUID();
+    advancePhase(id, "Investigating cold shower water");
+    closeCase(id);
+
+    // A break-in is reported. The agent escalates before it names the stage,
+    // and the escalation clears the close on its own.
+    startToolStep(id, {
+      tool: "escalate_to_human",
+      runningTitle: "r",
+      doneTitle: "d",
+    });
+    recordHandover({
+      conversationId: id,
+      reason: "Guest reports a break-in",
+      urgency: "urgent",
+    });
+    assert.equal(getAgentState(id).closedAt, undefined);
+
+    advancePhase(id, "Emergency: break-in reported");
+
+    assert.deepEqual(
+      toCasePhases(getAgentState(id)).map((phase) => [
+        phase.title,
+        phase.steps.map((step) => step.tool),
+      ]),
+      [["Emergency: break-in reported", ["escalate_to_human"]]],
+      "the old issue's stages are gone, and the escalation belongs to the new one",
+    );
+    assert.equal(
+      getAgentState(id).needsAttention,
+      true,
+      "naming the stage must not take the emergency out of Need Attention",
     );
   });
 
