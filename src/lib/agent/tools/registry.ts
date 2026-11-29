@@ -1448,8 +1448,12 @@ const requestAccessCode: ToolDefinition = {
       description: label,
     };
   },
-  execute(args) {
+  execute(args, context) {
     const what = asString(args.what, "door_code").replace(/_/g, " ");
+    const fromOtherPhone = resolveConversationBookings(
+      context.conversationId,
+      context.waId,
+    ).verifiedFromAlternatePhone;
     return {
       kind: "needs_approval",
       proposal: {
@@ -1460,10 +1464,28 @@ const requestAccessCode: ToolDefinition = {
         urgent: args.urgent === true,
         facts: [
           { label: "Requested", value: what },
-          {
-            label: "Identity checked",
-            value: "No — approve only if you are satisfied who this is",
-          },
+          // A guest verified from another phone gets the code sent to that
+          // phone, not the one on the booking. The operator has to know that
+          // before saying yes: the check proves someone knows the booking
+          // number and the name, which is less than holding the phone.
+          ...(fromOtherPhone
+            ? [
+                {
+                  label: "Writing from",
+                  value: "A number not on the booking",
+                },
+                {
+                  label: "Identity checked",
+                  value:
+                    "Booking number and full name only — approve only if you are satisfied who this is",
+                },
+              ]
+            : [
+                {
+                  label: "Identity checked",
+                  value: "No — approve only if you are satisfied who this is",
+                },
+              ]),
         ],
       },
     };

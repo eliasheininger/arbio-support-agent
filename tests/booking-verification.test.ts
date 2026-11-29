@@ -173,6 +173,42 @@ describe("verify_booking tool and conversation binding", () => {
     );
   });
 
+  it("tells the operator an access code would go to a number not on the booking", async () => {
+    const accessTool = TOOLS_BY_NAME.get("request_access_code")!;
+    const facts = async (context: ToolContext) => {
+      const outcome = await accessTool.execute(
+        { what: "door_code", reason: "Locked out" },
+        context,
+      );
+      assert.equal(outcome.kind, "needs_approval");
+      return (outcome as { proposal: { facts: { label: string; value: string }[] } })
+        .proposal.facts;
+    };
+
+    // The booking's own phone: no extra warning.
+    const own: ToolContext = {
+      conversationId: `test-${randomUUID()}`,
+      waId: ACTIVE_RESERVATION.guest!.phone!.replace(/\D/g, ""),
+    };
+    assert.equal((await facts(own)).some((f) => f.label === "Writing from"), false);
+
+    // Verified from another phone: the card says so, and how.
+    const other: ToolContext = {
+      conversationId: `test-${randomUUID()}`,
+      waId: "4917011122233",
+    };
+    await verifyTool.execute(
+      {
+        bookingId: ACTIVE_RESERVATION.channelReservationId!,
+        fullName: ACTIVE_RESERVATION.guest!.fullName!,
+      },
+      other,
+    );
+    const shown = await facts(other);
+    assert.equal(shown.find((f) => f.label === "Writing from")?.value, "A number not on the booking");
+    assert.match(shown.find((f) => f.label === "Identity checked")?.value ?? "", /Booking number and full name only/);
+  });
+
   it("surfaces redacted prior conversation context from the guest's registered phone", async () => {
     const registeredWaId = canonicalPhone(ACTIVE_RESERVATION.guest!.phone);
     const recorded = await recordInbound({
