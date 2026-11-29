@@ -44,7 +44,7 @@ export function photoUrl(message: Message): string | undefined {
 }
 
 export interface MessageMedia {
-  /** Provider media id; the binary is fetched separately. */
+  /** Where the provider keeps the binary: a media id at Meta, a url at Vonage. */
   providerId: string;
   mimeType?: string;
   caption?: string;
@@ -62,7 +62,7 @@ export interface Message {
   direction: MessageDirection;
   author: MessageAuthor;
   kind: MessageKind;
-  /** Provider message id ("wamid.…"). Absent until the provider accepts an outbound message. */
+  /** Provider message id ("wamid.…" at Meta, a UUID at Vonage). Absent until the provider accepts an outbound message. */
   providerMessageId?: string;
   text?: string;
   media?: MessageMedia;

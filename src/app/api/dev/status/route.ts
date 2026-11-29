@@ -42,7 +42,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
   if (!isSimulatedMessageId(providerMessageId)) {
     return Response.json(
-      { error: "that message went out through Meta; its status can only come from Meta" },
+      { error: "that message really went out; its status can only come from the provider" },
       { status: 409 },
     );
   }

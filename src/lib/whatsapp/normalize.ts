@@ -24,6 +24,7 @@ import type {
   WebhookStatus,
   WebhookValue,
 } from "./types";
+import type { VonageInbound } from "./vonage/types";
 
 export interface NormalizedStatus {
   providerMessageId: string;
@@ -220,7 +221,9 @@ export function normalizePayload(
  * on our reply must not start another agent turn.
  */
 export function isReaction(message: Pick<Message, "raw">): boolean {
-  return (message.raw as Partial<WebhookMessage> | undefined)?.type === "reaction";
+  // Meta's payload and Vonage's name the type differently.
+  const raw = message.raw as Partial<WebhookMessage & VonageInbound> | undefined;
+  return raw?.type === "reaction" || raw?.message_type === "reaction";
 }
 
 /**

@@ -19,6 +19,7 @@ import { resolveConfig, type WhatsAppConfig } from "./config";
 import { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
 import { createCloudTransport } from "./transports/cloud";
 import { createMockTransport } from "./transports/mock";
+import { createVonageTransport } from "./transports/vonage";
 import type { MediaResult, WhatsAppTransport } from "./transports/types";
 
 export { resolveConfig, isSimulatorEnabled } from "./config";
@@ -32,12 +33,15 @@ export { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
  */
 let cached: { config: WhatsAppConfig; transport: WhatsAppTransport } | undefined;
 
+function createTransport(config: WhatsAppConfig): WhatsAppTransport {
+  if (config.vonage) return createVonageTransport(config.vonage);
+  return config.mode === "cloud" ? createCloudTransport(config) : createMockTransport(config);
+}
+
 export function getTransport(): { config: WhatsAppConfig; transport: WhatsAppTransport } {
   if (!cached) {
     const config = resolveConfig();
-    const transport =
-      config.mode === "cloud" ? createCloudTransport(config) : createMockTransport(config);
-    cached = { config, transport };
+    cached = { config, transport: createTransport(config) };
   }
   return cached;
 }
@@ -56,7 +60,7 @@ export type SendOutcome =
  *
  * The message is persisted before the send so a failure leaves a visible trace
  * instead of disappearing. The 24-hour service window is checked first: outside
- * it Meta rejects free-form text, and failing here gives a clearer reason than
+ * it WhatsApp rejects free-form text, and failing here gives a clearer reason than
  * the provider's error code would.
  *
  * A simulated conversation always takes the mock transport, whatever the mode:
@@ -108,7 +112,7 @@ export async function sendText(params: {
 
 /**
  * Downloads the file of an inbound message. A simulated message has its file
- * here, not at Meta, whatever the mode.
+ * here, not at the provider, whatever the mode.
  */
 export async function fetchMedia(message: Message): Promise<MediaResult> {
   if (!message.media) return { ok: false, error: "the message has no media" };

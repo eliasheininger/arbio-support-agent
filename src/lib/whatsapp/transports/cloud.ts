@@ -17,6 +17,14 @@ import {
   type SendResponse,
   type SendTextRequest,
 } from "../types";
+import {
+  MEDIA_TIMEOUT_MS,
+  MEDIA_TOO_LARGE,
+  describeNetworkError,
+  downloadMedia,
+  fetchWithRetry,
+  isHostedBy,
+} from "./http";
 import type { MediaResult, SendResult, WhatsAppTransport } from "./types";
 
 const GRAPH_HOST = "https://graph.facebook.com";
@@ -27,58 +35,6 @@ function isRetryable(httpStatus: number, code?: number): boolean {
   if (httpStatus === 429) return true;
   // 130429 rate limit hit, 131056 pair rate limit, 133016 temporarily unavailable.
   return code === 130429 || code === 131056 || code === 133016;
-}
-
-/** Upper bound on each of the two requests a media download takes. */
-const MEDIA_TIMEOUT_MS = 30_000;
-
-/** Pauses between attempts when Meta cannot be reached. */
-const RETRY_DELAYS_MS = [500, 2_000, 5_000];
-
-interface NetworkCause {
-  code?: string;
-  syscall?: string;
-  message?: string;
-  /** One entry per address tried, when a host has several. */
-  errors?: NetworkCause[];
-}
-
-/** `fetch` says only "fetch failed"; the reason is in its cause. */
-function networkCause(error: unknown): NetworkCause {
-  return ((error as { cause?: unknown } | undefined)?.cause ?? {}) as NetworkCause;
-}
-
-/**
- * Whether a send failed before a connection existed. Only then is trying again
- * safe: if the connection broke later, Meta may have accepted the message, and
- * a retry would deliver it twice.
- */
-function neverConnected(error: unknown): boolean {
-  const cause = networkCause(error);
-  if (cause.code === "UND_ERR_CONNECT_TIMEOUT") return true;
-  return (cause.errors?.length ? cause.errors : [cause]).every(
-    (part) => part.syscall === "connect" || part.syscall === "getaddrinfo",
-  );
-}
-
-function describeNetworkError(error: unknown): string {
-  const cause = networkCause(error);
-  const parts = cause.errors?.length ? cause.errors : [cause];
-  const reason = parts.map((part) => part.message || part.code).filter(Boolean).join("; ");
-  return [String(error), cause.code, reason].filter(Boolean).join(": ");
-}
-
-/** `fetch`, trying again while no connection to Meta can be made. */
-async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await fetch(url, init);
-    } catch (error) {
-      if (attempt >= RETRY_DELAYS_MS.length || !neverConnected(error)) throw error;
-      console.warn(`[whatsapp:cloud] attempt ${attempt + 1}: ${describeNetworkError(error)}`);
-      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
-    }
-  }
 }
 
 /**
@@ -94,43 +50,7 @@ function address(waId: string): Pick<SendTextRequest, "to" | "recipient"> {
  * so it goes nowhere else, whatever url comes back.
  */
 function isMetaHost(url: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  return (
-    parsed.protocol === "https:" &&
-    ["fbsbx.com", "facebook.com", "whatsapp.net"].some(
-      (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`),
-    )
-  );
-}
-
-/** Reads a body up to the limit. The declared size is only a claim. */
-async function readLimited(response: Response, limit: number): Promise<ArrayBuffer | undefined> {
-  if (!response.body) return new ArrayBuffer(0);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const data = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    data.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return data.buffer;
+  return isHostedBy(url, ["fbsbx.com", "facebook.com", "whatsapp.net"]);
 }
 
 function graphError(status: number, text: string): string {
@@ -251,15 +171,11 @@ export function createCloudTransport(config: WhatsAppConfig): WhatsAppTransport 
         if (!url || !isMetaHost(url)) {
           return { ok: false, error: "the Cloud API returned no usable media url" };
         }
-        const tooLarge = `the file is larger than ${MEDIA_MAX_BYTES / 1024 / 1024} MB`;
-        if (size !== undefined && size > MEDIA_MAX_BYTES) return { ok: false, error: tooLarge };
-
-        const download = await fetchWithRetry(url, authorized());
-        if (!download.ok) {
-          return { ok: false, error: `media download failed with ${download.status}` };
+        if (size !== undefined && size > MEDIA_MAX_BYTES) {
+          return { ok: false, error: MEDIA_TOO_LARGE };
         }
-        const data = await readLimited(download, MEDIA_MAX_BYTES);
-        return data ? { ok: true, data } : { ok: false, error: tooLarge };
+
+        return await downloadMedia(url, authorized());
       } catch (cause) {
         return {
           ok: false,

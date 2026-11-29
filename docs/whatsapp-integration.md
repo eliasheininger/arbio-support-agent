@@ -15,6 +15,10 @@ password to reset at one in the morning.
 Meta's **WhatsApp Cloud API**, called directly — no Twilio, no 360dialog.
 Reasoning in [ADR 0003](decisions/0003-whatsapp-cloud-api-with-a-swappable-transport.md).
 
+**Vonage** is a second provider, for when Meta blocks the account from sending.
+See [Going live with Vonage](#going-live-with-vonage) and
+[ADR 0007](decisions/0007-vonage-as-a-second-whatsapp-provider.md).
+
 ## Running it locally, with no phone number
 
 ```bash
@@ -77,7 +81,9 @@ src/lib/whatsapp/
   fixtures.ts    payload builders, used by the simulator
   simulator.ts   signs a payload and delivers it to our own webhook
   simulated.ts   tells simulated conversations from real ones
-  transports/    cloud.ts (Graph API) and mock.ts (no network)
+  receive.ts     persist, acknowledge, start the agent; for every provider
+  vonage/        Vonage's wire types, authentication, and normalisation
+  transports/    cloud.ts (Graph API), vonage.ts, and mock.ts (no network)
   index.ts       sendText(), the only way the app sends anything
 
 src/lib/conversations/
@@ -86,6 +92,7 @@ src/lib/conversations/
 
 scripts/
   whatsapp-setup.mjs  registers the webhook with Meta
+  vonage-setup.mjs    checks the Vonage credentials and webhook
 ```
 
 The wire types and the domain types are deliberately separate. A Graph API
@@ -138,8 +145,8 @@ turn starts after that. See
 - **A failure is kept on the message** (no key, expired token, silence, a format
   Gradium does not read, larger than 4 MB). The agent asks the guest to write,
   and the conversation is flagged for an operator.
-- **The download goes only to Meta's hosts**, because it carries our access
-  token.
+- **The download goes only to the provider's hosts.** At Meta it carries our
+  access token.
 
 Without `GRADIUM_API_KEY` every voice message fails that way. In the simulator,
 the microphone button records one; it takes the same path, with the recording
@@ -242,6 +249,53 @@ covers every account, also set `WHATSAPP_BUSINESS_ACCOUNT_ID`.
 An app has one callback URL, so only one machine receives messages at a time.
 Whoever ran step 5 last gets them.
 
+## Going live with Vonage
+
+The sandbox needs no business account and no number of our own. It allows 100
+messages a month and one per second, and only answers phones that joined it.
+
+**1. Join the sandbox** at
+[dashboard.nexmo.com/messages/sandbox](https://dashboard.nexmo.com/messages/sandbox):
+send the join text from every phone that will write to the bot.
+
+**2. Fill in `.env.local`**, with the keys from the
+[settings page](https://dashboard.nexmo.com/settings):
+
+```bash
+WHATSAPP_MODE=vonage
+VONAGE_API_KEY=…
+VONAGE_API_SECRET=…
+VONAGE_SIGNATURE_SECRET=…      # not the API secret
+VONAGE_WHATSAPP_NUMBER=…       # "from" in the example on the sandbox page
+```
+
+Without the signature secret, set `VONAGE_WEBHOOK_TOKEN` to the output of
+`openssl rand -hex 32` instead. It becomes part of the webhook url, so treat the
+url as a secret.
+
+**3. Start the server and expose the webhook**, only that path, for the reason
+given above:
+
+```bash
+tailscale funnel --bg --set-path=/api/whatsapp/vonage \
+  http://127.0.0.1:3000/api/whatsapp/vonage
+```
+
+**4. Check it, from outside:**
+
+```bash
+npm run vonage:setup -- https://<public host>
+```
+
+This checks the credentials, that the webhook takes Vonage's messages and no
+others, and that the dashboard is not public. No message reaches anyone.
+
+**5. Enter the URL it prints** on the sandbox page, as both the Inbound and the
+Status webhook, and save. Vonage documents no API for this step.
+
+For a number of our own, set `VONAGE_API_HOST=api.nexmo.com` and enter the same
+URL in the Vonage application the number is linked to.
+
 ## Not done yet
 
 - **The agent does not see photos.** It reads "the guest sent a photo" and the
@@ -249,8 +303,8 @@ Whoever ran step 5 last gets them.
 - **No templates.** Needed for anything proactive ("your plumber is confirmed
   for 09:00") and for replying after the window closes. Templates need Meta's
   approval, which takes time — worth starting early.
-- **No rate-limit handling.** The cloud transport marks 429 and 5xx retryable
-  but nothing retries them yet. Only a send that never reached Meta is retried,
+- **No rate-limit handling at Meta.** The cloud transport marks 429 and 5xx
+  retryable but nothing retries them yet. The Vonage transport retries a 429. Only a send that never reached Meta is retried,
   because repeating any other one could deliver it twice.
 - **No tenant resolution.** A phone number is not yet mapped to a booking or a
   property.

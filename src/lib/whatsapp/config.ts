@@ -1,18 +1,34 @@
 /**
  * WhatsApp configuration and mode resolution.
  *
- * The app talks to Meta's WhatsApp Cloud API. Two transports exist:
+ * Three transports exist, one of them in use at a time:
  *
  *   mock   no network. Outbound messages are recorded and shown in the local
  *          simulator. This is the default, so the app runs with no credentials
  *          and no phone number.
  *   cloud  real Graph API calls against a WhatsApp business phone number.
+ *   vonage real calls to Vonage's Messages API, for its sandbox number or one of
+ *          our own.
  *
- * The wire format is identical in both modes — only the transport differs.
  * See docs/whatsapp-integration.md.
  */
 
-export type WhatsAppMode = "mock" | "cloud";
+import { randomBytes } from "node:crypto";
+
+export type WhatsAppMode = "mock" | "cloud" | "vonage";
+
+export interface VonageConfig {
+  /** The sandbox, or api.nexmo.com for a number of our own. */
+  apiHost: string;
+  apiKey: string;
+  apiSecret: string;
+  /** Signs inbound webhooks. Not the API secret. */
+  signatureSecret?: string;
+  /** Part of the webhook's url. Authenticates it when there is no signature secret. */
+  webhookToken?: string;
+  /** Our number, digits only. Messages are sent from it and to it. */
+  number: string;
+}
 
 export interface WhatsAppConfig {
   mode: WhatsAppMode;
@@ -27,6 +43,8 @@ export interface WhatsAppConfig {
   appSecret: string;
   /** Our number as tenants see it. Cosmetic; used by the simulator. */
   displayPhoneNumber: string;
+  /** Set in vonage mode, and only there. */
+  vonage?: VonageConfig;
 }
 
 /**
@@ -43,6 +61,8 @@ const MOCK_DEFAULTS = {
   displayPhoneNumber: "15550000000",
 } as const;
 
+const VONAGE_SANDBOX_HOST = "messages-sandbox.nexmo.com";
+
 /** Latest version used throughout Meta's current docs. Override per deployment. */
 const DEFAULT_GRAPH_API_VERSION = "v27.0";
 
@@ -53,10 +73,10 @@ function env(name: string): string | undefined {
 
 function resolveMode(): WhatsAppMode {
   const explicit = env("WHATSAPP_MODE");
-  if (explicit === "mock" || explicit === "cloud") return explicit;
+  if (explicit === "mock" || explicit === "cloud" || explicit === "vonage") return explicit;
   if (explicit !== undefined) {
     throw new Error(
-      `WHATSAPP_MODE must be "mock" or "cloud", received "${explicit}".`,
+      `WHATSAPP_MODE must be "mock", "cloud" or "vonage", received "${explicit}".`,
     );
   }
   // Infer: credentials present means someone meant to talk to Meta.
@@ -65,24 +85,74 @@ function resolveMode(): WhatsAppMode {
     : "mock";
 }
 
+function requireEnv(mode: WhatsAppMode, names: readonly string[]): void {
+  const missing = names.filter((name) => !env(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `WhatsApp ${mode} mode requires ${missing.join(", ")}. ` +
+        `Set them in .env.local, or unset WHATSAPP_MODE to run against the mock transport.`,
+    );
+  }
+}
+
+/** The host gets our credentials, so a typo must not send them elsewhere. */
+function vonageHost(): string {
+  const host = env("VONAGE_API_HOST") ?? VONAGE_SANDBOX_HOST;
+  if (!/^[a-z0-9-]+\.(nexmo|vonage)\.com$/.test(host)) {
+    throw new Error(`VONAGE_API_HOST must be a host under nexmo.com or vonage.com, received "${host}".`);
+  }
+  return host;
+}
+
+function resolveVonage(): VonageConfig {
+  requireEnv("vonage", [
+    "VONAGE_API_KEY",
+    "VONAGE_API_SECRET",
+    "VONAGE_WHATSAPP_NUMBER",
+  ]);
+  const signatureSecret = env("VONAGE_SIGNATURE_SECRET");
+  const webhookToken = env("VONAGE_WEBHOOK_TOKEN");
+  // Never neither: anyone could then write to the agent in a guest's name.
+  if (!signatureSecret && (webhookToken?.length ?? 0) < 32) {
+    throw new Error(
+      "WhatsApp vonage mode requires VONAGE_SIGNATURE_SECRET, or a VONAGE_WEBHOOK_TOKEN of at " +
+        "least 32 characters (openssl rand -hex 32).",
+    );
+  }
+  return {
+    apiHost: vonageHost(),
+    apiKey: env("VONAGE_API_KEY")!,
+    apiSecret: env("VONAGE_API_SECRET")!,
+    signatureSecret,
+    webhookToken,
+    number: env("VONAGE_WHATSAPP_NUMBER")!.replace(/\D/g, ""),
+  };
+}
+
+/**
+ * In vonage mode the server is public but may have no app secret. The mock one
+ * is in this repository, so anyone could sign a message with it; a random one
+ * still lets the simulator, in the same process, reach the Meta webhook.
+ */
+const SECRET_KEY = Symbol.for("arbio.whatsapp.simulator-secret");
+
+function processSecret(): string {
+  const scope = globalThis as typeof globalThis & { [SECRET_KEY]?: string };
+  return (scope[SECRET_KEY] ??= randomBytes(32).toString("hex"));
+}
+
 export function resolveConfig(): WhatsAppConfig {
   const mode = resolveMode();
 
   if (mode === "cloud") {
-    const missing = [
+    requireEnv("cloud", [
       "WHATSAPP_ACCESS_TOKEN",
       "WHATSAPP_PHONE_NUMBER_ID",
       "WHATSAPP_VERIFY_TOKEN",
       "WHATSAPP_APP_SECRET",
-    ].filter((name) => !env(name));
-
-    if (missing.length > 0) {
-      throw new Error(
-        `WhatsApp cloud mode requires ${missing.join(", ")}. ` +
-          `Set them in .env.local, or unset WHATSAPP_MODE to run against the mock transport.`,
-      );
-    }
+    ]);
   }
+  const vonage = mode === "vonage" ? resolveVonage() : undefined;
 
   return {
     mode,
@@ -90,16 +160,18 @@ export function resolveConfig(): WhatsAppConfig {
     phoneNumberId: env("WHATSAPP_PHONE_NUMBER_ID") ?? MOCK_DEFAULTS.phoneNumberId,
     accessToken: env("WHATSAPP_ACCESS_TOKEN") ?? MOCK_DEFAULTS.accessToken,
     verifyToken: env("WHATSAPP_VERIFY_TOKEN") ?? MOCK_DEFAULTS.verifyToken,
-    appSecret: env("WHATSAPP_APP_SECRET") ?? MOCK_DEFAULTS.appSecret,
+    appSecret:
+      env("WHATSAPP_APP_SECRET") ?? (vonage ? processSecret() : MOCK_DEFAULTS.appSecret),
     displayPhoneNumber:
-      env("WHATSAPP_DISPLAY_PHONE_NUMBER") ?? MOCK_DEFAULTS.displayPhoneNumber,
+      vonage?.number ?? env("WHATSAPP_DISPLAY_PHONE_NUMBER") ?? MOCK_DEFAULTS.displayPhoneNumber,
+    vonage,
   };
 }
 
 /**
  * True when the local simulator and its dev-only routes should be reachable.
  *
- * In cloud mode too, outside production: replies in a simulated conversation
+ * In cloud and vonage mode too, outside production: replies in a simulated conversation
  * always take the mock transport (see simulated.ts), so the simulator can run
  * next to the live number without messaging anyone.
  */
