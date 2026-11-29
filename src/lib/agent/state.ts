@@ -232,6 +232,8 @@ export interface StoredPhase {
 }
 
 export interface AgentState {
+  /** Short case title for the sidebar, set once the issue is clear. */
+  title?: string;
   approvals: StoredApproval[];
   actions: StoredAction[];
   /** Who answers the guest. Defaults to the agent. */
@@ -310,13 +312,24 @@ const dirty = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flush(): void {
+  void flushState();
+}
+
+/**
+ * Write pending changes now, and wait for them. For background work that runs
+ * after a response, where nothing else keeps the process alive for the timer.
+ */
+export async function flushState(): Promise<void> {
+  clearTimeout(flushTimer);
   flushTimer = undefined;
   const ids = [...dirty];
   dirty.clear();
-  for (const id of ids) {
-    const state = store().byConversation.get(id);
-    if (state) void saveCaseState(id, state);
-  }
+  await Promise.all(
+    ids.map((id) => {
+      const state = store().byConversation.get(id);
+      return state ? saveCaseState(id, state) : undefined;
+    }),
+  );
 }
 
 function touch(conversationId: string): void {
@@ -1153,6 +1166,25 @@ export async function deleteAgentState(conversationId: string): Promise<void> {
   store().byConversation.delete(conversationId);
   await deleteCaseState(conversationId);
 }
+
+/** Set the sidebar title once the conversation has enough context. */
+export function setConversationTitle(
+  conversationId: string,
+  title: string,
+): void {
+  const state = stateFor(conversationId);
+  state.title = title;
+  touch(conversationId);
+}
+
+/** Clear the sidebar title so it can be regenerated on a fresh case. */
+export function clearConversationTitle(conversationId: string): void {
+  const state = stateFor(conversationId);
+  if (state.title === undefined) return;
+  state.title = undefined;
+  touch(conversationId);
+}
+
 export function clearAgentState(): void {
   dirty.clear();
   store().byConversation.clear();

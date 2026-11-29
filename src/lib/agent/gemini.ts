@@ -225,6 +225,49 @@ export async function callModel(
   });
 }
 
+/** Nobody is waiting on these, so they may take longer than a guest reply. */
+const BACKGROUND_TIMEOUT_MS = 60_000;
+
+export interface StructuredCall {
+  systemInstruction: string;
+  messages: { role: "user" | "model"; text: string }[];
+  responseSchema: Schema;
+  thinkingLevel?: ThinkingLevel;
+  maxOutputTokens?: number;
+}
+
+/**
+ * One background call that answers with JSON, used by the conversation titler.
+ */
+export async function callStructuredJsonModel(
+  call: StructuredCall,
+): Promise<string> {
+  const response = await getClient().models.generateContent({
+    model: geminiModel(),
+    contents: call.messages.map(({ role, text }) => ({
+      role,
+      parts: [{ text }],
+    })),
+    config: {
+      systemInstruction: call.systemInstruction,
+      temperature: 0.2,
+      maxOutputTokens: call.maxOutputTokens ?? 1024,
+      thinkingConfig: {
+        thinkingLevel: call.thinkingLevel ?? ThinkingLevel.LOW,
+      },
+      responseMimeType: "application/json",
+      responseSchema: call.responseSchema,
+      abortSignal: AbortSignal.timeout(BACKGROUND_TIMEOUT_MS),
+    },
+  });
+  const text = response.text?.trim();
+  if (!text) {
+    const reason = response.candidates?.[0]?.finishReason ?? "no candidates";
+    throw new Error(`Gemini returned no text (${reason})`);
+  }
+  return text;
+}
+
 /**
  * The guest's most recent photos, as the model takes them.
  *

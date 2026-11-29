@@ -16,6 +16,7 @@ import { CloseCard } from "@/components/dashboard/close-card";
 import { Composer } from "@/components/dashboard/composer";
 import { HandoverCard } from "@/components/dashboard/handover-card";
 import { MessageThread } from "@/components/dashboard/message-thread";
+import { usePendingAgentReply } from "@/hooks/use-pending-agent-reply";
 import type { Conversation, ConversationMode } from "@/lib/domain/types";
 
 interface ChatPanelProps {
@@ -121,6 +122,18 @@ export function ChatPanel({
   const [headerRef, headerHeight] = useOverlayHeight<HTMLDivElement>();
   const [pinnedRef, pinnedHeight] = useOverlayHeight<HTMLDivElement>();
 
+  // A reply is owed when the guest spoke last and the agent holds the
+  // conversation. Not in manual mode: the server still runs the turn there but
+  // holds the reply back, so nothing would ever replace the dots. A pending
+  // approval does not stop it — the agent still answers the guest while the
+  // decision waits.
+  const last = conversation.messages.at(-1);
+  const agentTyping = usePendingAgentReply(
+    last?.author === "tenant" && conversation.mode === "auto"
+      ? last.sentAt
+      : undefined,
+  );
+
   // Follow the conversation. A message that arrives below the fold — the
   // operator's own reply most of all — may as well not have been sent.
   const messageCount = conversation.messages.length;
@@ -138,7 +151,9 @@ export function ChatPanel({
     // dependencies because the approval card appearing or clearing changes the
     // padding, and so the distance to the bottom.
     viewport.scrollTop = viewport.scrollHeight;
-  }, [messageCount, photoCount, conversation.id, pinnedHeight, headerHeight]);
+    // agentTyping too: the dots are the reply's placeholder, and one below the
+    // fold says nothing.
+  }, [messageCount, photoCount, conversation.id, pinnedHeight, headerHeight, agentTyping]);
 
   return (
     <div
@@ -164,7 +179,10 @@ export function ChatPanel({
           }}
         >
           <div className={cn(STACK_WIDTH, "flex flex-col gap-4")}>
-            <MessageThread messages={conversation.messages} />
+            <MessageThread
+              messages={conversation.messages}
+              agentTyping={agentTyping}
+            />
           </div>
         </div>
       </ScrollArea>
