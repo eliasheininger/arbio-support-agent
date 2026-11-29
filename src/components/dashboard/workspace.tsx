@@ -1,6 +1,7 @@
 "use client";
 
-import { PanelLeft, PanelRight } from "lucide-react";
+import Link from "next/link";
+import { MessagesSquare, PanelLeft, PanelRight, Send } from "lucide-react";
 import { cn } from "cn";
 import {
   useCallback,
@@ -12,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
   DialogClose,
@@ -198,18 +199,57 @@ function writePanes(next: Panes) {
 type ApprovalStatus = ApprovalRequest["status"];
 
 /**
+ * What the chat pane says when there is no chat to open.
+ *
+ * Drawn inside the same card the thread lives in, so an empty inbox still
+ * reads as the dashboard — waiting for its first message — rather than as a
+ * blank page with a sentence in it. Used both when the store has nothing and
+ * when the operator has just deleted the last chat, so the two look alike.
+ *
+ * `simulatorReachable` offers the simulator as the way to make a first chat.
+ * Only where the route exists: pointing an operator at a 404 is worse than
+ * saying nothing.
+ */
+function EmptyInbox({ simulatorReachable }: { simulatorReachable: boolean }) {
+  return (
+    <div className="flex max-w-sm flex-col items-center text-center">
+      <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+        <MessagesSquare className="size-5" aria-hidden />
+      </div>
+      <h2 className="mt-4 text-base font-medium text-foreground">
+        No conversations yet
+      </h2>
+      <p className="mt-1.5 text-sm text-balance text-muted-foreground">
+        When a guest writes to the WhatsApp number, the chat opens here and the
+        agent starts on it.
+      </p>
+      {simulatorReachable && (
+        // A link styled as a button: it navigates, so it is announced as one.
+        <Link
+          href="/simulator"
+          className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-5")}
+        >
+          <Send data-icon="inline-start" aria-hidden />
+          Send a test message
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/**
  * The shell with nothing to show in it.
  *
- * Centred text rather than the three panes: an empty nav beside an empty
- * thread reads as a broken screen, where one sentence reads as an inbox
- * waiting for its first message.
+ * Only the chat card, not the three panes: an empty nav beside an empty
+ * context panel reads as a broken screen. The card keeps the inset it has
+ * when there are conversations, so the page does not jump when one arrives.
  */
 function WorkspaceNotice({ children }: { children: ReactNode }) {
   return (
-    <div className="flex h-full items-center justify-center bg-background p-8">
-      <p className="max-w-xs text-center text-sm text-balance text-muted-foreground">
+    <div className="h-full bg-background p-5">
+      <div className="flex h-full items-center justify-center rounded-md border border-border bg-card px-6 py-10">
         {children}
-      </p>
+      </div>
     </div>
   );
 }
@@ -233,34 +273,33 @@ export function Workspace({ skeleton }: { skeleton: ReactNode }) {
 
   if (live === null) return <>{skeleton}</>;
 
+  // Mirrors `isSimulatorEnabled()` rather than calling it: that reads
+  // WHATSAPP_MODE, which is server-only, so the mode has to come off the
+  // payload.
+  const simulatorReachable =
+    process.env.NODE_ENV !== "production" || live.mode === "mock";
+
   if (live.conversations.length === 0) {
-    // Mirrors `isSimulatorEnabled()` rather than calling it: that reads
-    // WHATSAPP_MODE, which is server-only, so the mode has to come off the
-    // payload. Pointing an operator at a route that 404s is worse than
-    // saying nothing.
-    const simulatorReachable =
-      process.env.NODE_ENV !== "production" || live.mode === "mock";
     return (
       <WorkspaceNotice>
-        No conversations yet. This fills up as guests message the WhatsApp
-        number.
-        {simulatorReachable && (
-          <>
-            {" "}
-            Open <code className="font-mono">/simulator</code> to send one
-            yourself.
-          </>
-        )}
+        <EmptyInbox simulatorReachable={simulatorReachable} />
       </WorkspaceNotice>
     );
   }
 
-  return <WorkspaceView conversations={live.conversations} />;
+  return (
+    <WorkspaceView
+      conversations={live.conversations}
+      simulatorReachable={simulatorReachable}
+    />
+  );
 }
 
 interface WorkspaceViewProps {
   /** Never empty — `Workspace` handles that case before mounting this. */
   conversations: Conversation[];
+  /** Whether `/simulator` exists, for the empty state after a last delete. */
+  simulatorReachable: boolean;
 }
 
 /**
@@ -271,7 +310,10 @@ interface WorkspaceViewProps {
  * survives a reload. Resizing is handled by react-resizable-panels through
  * the shadcn `Resizable` wrappers.
  */
-function WorkspaceView({ conversations }: WorkspaceViewProps) {
+function WorkspaceView({
+  conversations,
+  simulatorReachable,
+}: WorkspaceViewProps) {
   // The store returns most recently active first, so that is what the
   // dashboard opens on.
   const [selectedId, setSelectedId] = useState(conversations[0].id);
@@ -771,12 +813,7 @@ function WorkspaceView({ conversations }: WorkspaceViewProps) {
                     />
                   </div>
                 </div>
-                <p className="text-sm font-medium text-foreground">
-                  No conversations
-                </p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  New WhatsApp chats will appear here automatically.
-                </p>
+                <EmptyInbox simulatorReachable={simulatorReachable} />
               </div>
             )}
           </div>
