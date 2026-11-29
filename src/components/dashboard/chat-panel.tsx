@@ -33,11 +33,59 @@ interface ChatPanelProps {
 const THREAD_BOTTOM_GAP = 16;
 
 /**
+ * How far the frost tails off below the bar before the thread reads clear.
+ * Doubles as the resting gap above the first message, so nothing sits in the
+ * haze until the operator actually scrolls.
+ */
+const HEADER_FADE = 24;
+
+/**
+ * The frost is three backdrop filters stacked, each blurring harder and
+ * stopping sooner than the one under it. A single blur with a hard edge
+ * leaves a seam where it ends; graduating it this way lets a message go from
+ * sharp to unreadable as it slides up behind the bar.
+ *
+ * `reach` is a fraction of HEADER_FADE — how far past the bar the layer
+ * extends. `stop` is where its mask starts falling off, in percent of its
+ * own height.
+ */
+const FROST_LAYERS = [
+  { blur: 1, reach: 1, stop: 35 },
+  { blur: 4, reach: 0.65, stop: 55 },
+  { blur: 10, reach: 0.3, stop: 70 },
+] as const;
+
+/**
  * One measure for the thread, the approval card and the composer, so all
  * three share the same edges instead of the conversation running wider than
  * the controls beneath it.
  */
 const STACK_WIDTH = "mx-auto w-full max-w-3xl";
+
+/**
+ * Track an element's height.
+ *
+ * Both the bar and the pinned stack float over the thread, and both change
+ * height with their contents — a wrapped title, an approval card with three
+ * lines of rationale. Measuring them lets the thread reserve exactly that
+ * much room and never park a message where it cannot be read.
+ * ResizeObserver fires once on observe, which gives the first measurement
+ * without setting state from the effect body.
+ */
+function useOverlayHeight<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [height, setHeight] = useState(0);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => setHeight(node.offsetHeight));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return [ref, height] as const;
+}
 
 /**
  * The centre pane: the live WhatsApp thread, with the pending approval and
@@ -60,8 +108,8 @@ export function ChatPanel({
   headerEnd,
 }: ChatPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const pinnedRef = useRef<HTMLDivElement>(null);
-  const [pinnedHeight, setPinnedHeight] = useState(0);
+  const [headerRef, headerHeight] = useOverlayHeight<HTMLDivElement>();
+  const [pinnedRef, pinnedHeight] = useOverlayHeight<HTMLDivElement>();
 
   // Follow the conversation. A message that arrives below the fold — the
   // operator's own reply most of all — may as well not have been sent.
@@ -76,64 +124,86 @@ export function ChatPanel({
     // Set it here rather than inside requestAnimationFrame: rAF does not run
     // while the page is hidden, so a dashboard in a background tab would come
     // back showing a stale position. The effect runs after React has committed
-    // the new message, so the height is already right. pinnedHeight is a
-    // dependency because the approval card appearing or clearing changes the
+    // the new message, so the height is already right. The overlay heights are
+    // dependencies because the approval card appearing or clearing changes the
     // padding, and so the distance to the bottom.
     viewport.scrollTop = viewport.scrollHeight;
-  }, [messageCount, photoCount, conversation.id, pinnedHeight]);
-
-  // The pinned stack overlays the thread, and its height changes with the
-  // approval card (present or not, one line of rationale or three). Measure it
-  // so the thread can reserve exactly that much room and never hide a message
-  // behind it. ResizeObserver fires once on observe, which gives the initial
-  // measurement without setting state from the effect body.
-  useEffect(() => {
-    const node = pinnedRef.current;
-    if (!node) return;
-    const observer = new ResizeObserver(() =>
-      setPinnedHeight(node.offsetHeight),
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
+  }, [messageCount, photoCount, conversation.id, pinnedHeight, headerHeight]);
 
   return (
     <div
       ref={panelRef}
       className="relative flex h-full min-h-0 flex-col rounded-md border border-border bg-card"
     >
-      <header className="flex shrink-0 items-center gap-2 px-6 pt-4 pb-2">
-        {headerStart}
-        {/* The conversation's own name, at the same weight and size as the
-            list it was picked from — a page title shouting "Live Chat" tells
-            an operator nothing they did not already know. */}
-        <h1 className="truncate text-sm leading-6 font-medium">
-          {conversation.title}
-        </h1>
-        {headerEnd && (
-          <div className="ml-auto flex items-center">{headerEnd}</div>
-        )}
-      </header>
-
       <ScrollArea
         className="min-h-0 flex-1"
-        // Stop the scrollbar above the pinned stack instead of running it
-        // down behind the composer to the bottom of the card.
+        // Keep the scrollbar between the bar and the pinned stack instead of
+        // running it the full height of the card, behind both.
         style={
           {
+            "--scrollbar-inset-top": `${headerHeight}px`,
             "--scrollbar-inset-bottom": `${pinnedHeight + THREAD_BOTTOM_GAP}px`,
           } as React.CSSProperties
         }
       >
         <div
-          className="px-6 pt-4"
-          style={{ paddingBottom: pinnedHeight + THREAD_BOTTOM_GAP }}
+          className="px-6"
+          style={{
+            paddingTop: headerHeight + HEADER_FADE,
+            paddingBottom: pinnedHeight + THREAD_BOTTOM_GAP,
+          }}
         >
           <div className={cn(STACK_WIDTH, "flex flex-col gap-4")}>
             <MessageThread messages={conversation.messages} />
           </div>
         </div>
       </ScrollArea>
+
+      {/* The bar floats over the thread rather than sitting above it, so a
+          message frosts over as it scrolls away instead of being guillotined
+          at a hard edge. */}
+      <div
+        ref={headerRef}
+        className="pointer-events-none absolute inset-x-0 top-0 z-20"
+      >
+        {FROST_LAYERS.map(({ blur, reach, stop }) => {
+          const fade = `linear-gradient(to bottom, #000 ${stop}%, transparent)`;
+          return (
+            <div
+              key={blur}
+              aria-hidden
+              className="absolute inset-x-0 top-0 rounded-t-md"
+              style={{
+                bottom: -HEADER_FADE * reach,
+                backdropFilter: `blur(${blur}px)`,
+                WebkitBackdropFilter: `blur(${blur}px)`,
+                maskImage: fade,
+                WebkitMaskImage: fade,
+              }}
+            />
+          );
+        })}
+        {/* The card's own colour over the blur, so the haze reads as the
+            panel surface rather than a grey smudge, and the title keeps its
+            contrast whatever is passing underneath. */}
+        <div
+          aria-hidden
+          className="absolute inset-x-0 top-0 rounded-t-md bg-linear-to-b from-card/85 via-card/60 to-transparent"
+          style={{ bottom: -HEADER_FADE }}
+        />
+        <header className="pointer-events-auto relative flex items-center gap-2 px-6 pt-4 pb-2">
+          {headerStart}
+          {/* The conversation's own name, at the same weight and size as the
+              list it was picked from — a page title shouting "Live Chat" tells
+              an operator nothing they did not already know. */}
+          <h1 className="truncate text-sm leading-6 font-medium">
+            {conversation.title}
+          </h1>
+          {headerEnd && (
+            <div className="ml-auto flex items-center">{headerEnd}</div>
+          )}
+        </header>
+      </div>
 
       {/* Pinned above the thread: the thread scrolls underneath this. */}
       <div

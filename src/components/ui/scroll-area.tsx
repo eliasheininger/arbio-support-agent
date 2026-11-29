@@ -39,10 +39,11 @@ function ScrollBar({
       orientation={orientation}
       className={cn(
         // Inset from the ends rather than running the full length of the
-        // viewport. The bottom inset is overridable with
-        // --scrollbar-inset-bottom so a view with content floating over the
-        // scroll area (a pinned composer, say) can stop the bar above it.
-        "flex touch-none p-px transition-colors select-none data-horizontal:mx-2 data-horizontal:h-2.5 data-horizontal:w-[calc(100%-1rem)] data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:mt-2 data-vertical:h-[calc(100%-0.5rem-var(--scrollbar-inset-bottom,0.5rem))] data-vertical:w-2.5 data-vertical:border-l data-vertical:border-l-transparent",
+        // viewport. Both insets are overridable, with --scrollbar-inset-top
+        // and --scrollbar-inset-bottom, so a view with content floating over
+        // the scroll area (a frosted header, a pinned composer) can keep the
+        // bar between them instead of running it behind both.
+        "flex touch-none p-px transition-colors select-none data-horizontal:mx-2 data-horizontal:h-2.5 data-horizontal:w-[calc(100%-1rem)] data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:mt-[var(--scrollbar-inset-top,0.5rem)] data-vertical:h-[calc(100%-var(--scrollbar-inset-top,0.5rem)-var(--scrollbar-inset-bottom,0.5rem))] data-vertical:w-2.5 data-vertical:border-l data-vertical:border-l-transparent",
         className
       )}
       {...props}
