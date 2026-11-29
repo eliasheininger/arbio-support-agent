@@ -125,27 +125,21 @@ function RowMenu({
         <DropdownMenuSeparator />
 
         <DropdownMenuItem
-          disabled={!conversation.waId}
-          onClick={() => {
-            if (conversation.waId) {
-              void navigator.clipboard?.writeText(conversation.waId);
-            }
-          }}
+          onClick={() =>
+            void navigator.clipboard?.writeText(conversation.waId)
+          }
         >
           <Copy />
           Copy number
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={!conversation.waId}
-          onClick={() => {
-            if (conversation.waId) {
-              window.open(
-                `https://wa.me/${conversation.waId}`,
-                "_blank",
-                "noopener,noreferrer",
-              );
-            }
-          }}
+          onClick={() =>
+            window.open(
+              `https://wa.me/${conversation.waId}`,
+              "_blank",
+              "noopener,noreferrer",
+            )
+          }
         >
           <MessageSquare />
           Open in WhatsApp

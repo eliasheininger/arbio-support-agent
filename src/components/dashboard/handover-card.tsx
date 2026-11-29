@@ -40,8 +40,8 @@ export function HandoverCard({
   onHandBack,
 }: HandoverCardProps) {
   const urgent = handover.urgency === "urgent";
-  // Only the phone number the store already has. The agent asking for a call
-  // and the operator then hunting for the number is the gap this closes.
+  // The number the store already has. The agent asking for a call and the
+  // operator then hunting for the number is the gap this closes.
   const number = conversation.waId;
 
   return (
@@ -84,7 +84,7 @@ export function HandoverCard({
         <Button variant="ghost" onClick={onHandBack}>
           Hand back to agent
         </Button>
-        {handover.channel === "phone" && number && (
+        {handover.channel === "phone" && (
           <Button
             variant="outline"
             onClick={() => window.open(`tel:+${number}`, "_self")}

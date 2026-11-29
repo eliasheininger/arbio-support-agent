@@ -14,7 +14,7 @@ export function timeOf(iso: string): string {
  * An ISO timestamp in the viewer's local time, with no timezone suffix.
  *
  * Used for events created in the browser (an operator approving an action) so
- * they read back through `timeOf` the same way the seeded messages do.
+ * they read back through `timeOf` the same way a stored message does.
  */
 export function localTimestamp(date: Date = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, "0");
