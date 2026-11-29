@@ -15,13 +15,35 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import type { ConversationMode } from "@/lib/domain/types";
+import type { ActionExecutor, ConversationMode } from "@/lib/domain/types";
+
+/**
+ * The chip in the composer, and the icons in the dialog behind it.
+ *
+ * This control is the one place an operator declares who is answering, so it
+ * says so in the product's own two colours rather than in grey: blue while
+ * the agent has the conversation, orange the moment a person takes it. See
+ * the token block in globals.css.
+ */
+const TRIGGER_TONE: Record<ActionExecutor, string> = {
+  agent:
+    "bg-agent-surface text-agent-foreground hover:bg-[color-mix(in_oklch,var(--agent-surface),var(--agent)_14%)]",
+  human:
+    "bg-human-surface text-human-foreground hover:bg-[color-mix(in_oklch,var(--human-surface),var(--human)_14%)]",
+};
+
+const ICON_TONE: Record<ActionExecutor, string> = {
+  agent: "text-agent",
+  human: "text-human",
+};
 
 const MODES: {
   value: ConversationMode;
   label: string;
   description: string;
   icon: typeof Bot;
+  /** Whose conversation this mode makes it. Drives the colour, everywhere. */
+  actor: ActionExecutor;
 }[] = [
   {
     value: "auto",
@@ -29,6 +51,7 @@ const MODES: {
     description:
       "The agent answers the guest on its own. Anything that costs money or sends someone out still waits for your approval.",
     icon: Bot,
+    actor: "agent",
   },
   {
     value: "manual",
@@ -36,6 +59,7 @@ const MODES: {
     description:
       "The agent stops replying and you take the conversation. It keeps reading along, so you can hand back at any point.",
     icon: UserRound,
+    actor: "human",
   },
 ];
 
@@ -68,7 +92,11 @@ export function ModeDialog({ mode, onModeChange }: ModeDialogProps) {
         render={
           <button
             type="button"
-            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className={cn(
+              "flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium transition-colors",
+              "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              TRIGGER_TONE[current.actor],
+            )}
           />
         }
       >
@@ -109,7 +137,12 @@ export function ModeDialog({ mode, onModeChange }: ModeDialogProps) {
                     : "border-border hover:bg-muted/50",
                 )}
               >
-                <Icon className="mt-0.5 size-4 shrink-0" />
+                <Icon
+                  className={cn(
+                    "mt-0.5 size-4 shrink-0",
+                    ICON_TONE[option.actor],
+                  )}
+                />
                 <span className="flex-1">
                   <span className="flex items-center gap-2 text-sm font-medium">
                     {option.label}

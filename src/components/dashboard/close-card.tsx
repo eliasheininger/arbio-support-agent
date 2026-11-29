@@ -1,5 +1,6 @@
 "use client";
 
+import { ActorTag } from "@/components/dashboard/actor-tag";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -46,6 +47,9 @@ export function CloseCard({
       )}
     >
       <CardHeader className="gap-1">
+        <ActorTag actor="human" className="mb-1">
+          Needs your decision
+        </ActorTag>
         <CardTitle className="text-base leading-6 font-medium">
           Is this conversation done?
         </CardTitle>

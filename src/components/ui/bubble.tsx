@@ -26,12 +26,16 @@ const bubbleVariants = cva(
         muted:
           "*:data-[slot=bubble-content]:bg-muted [&>[data-slot=bubble-content]:is(button,a):hover]:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_5%)]",
         /**
-         * Added for the Arbio dashboard: the agent's bubble in the Figma
-         * design is a fixed light blue (--bubble-agent), not a tint derived
-         * from --primary, which is neutral in this theme.
+         * Added for the Arbio dashboard: who is speaking is carried by the
+         * fill, not by a tint derived from --primary, which is neutral in
+         * this theme. Blue is the agent, orange is a colleague who took the
+         * conversation over, and the guest keeps `muted` — see the token
+         * block in globals.css.
          */
         agent:
-          "*:data-[slot=bubble-content]:bg-bubble-agent *:data-[slot=bubble-content]:text-foreground",
+          "*:data-[slot=bubble-content]:bg-agent-surface *:data-[slot=bubble-content]:text-foreground",
+        operator:
+          "*:data-[slot=bubble-content]:bg-human-surface *:data-[slot=bubble-content]:text-foreground",
         tinted:
           "*:data-[slot=bubble-content]:bg-[oklch(from_var(--primary)_0.93_calc(c*0.4)_h)] *:data-[slot=bubble-content]:text-foreground dark:*:data-[slot=bubble-content]:bg-[oklch(from_var(--primary)_0.3_calc(c*0.4)_h)] [&>[data-slot=bubble-content]:is(button,a):hover]:bg-[oklch(from_var(--primary)_0.88_calc(c*0.5)_h)] dark:[&>[data-slot=bubble-content]:is(button,a):hover]:bg-[oklch(from_var(--primary)_0.35_calc(c*0.5)_h)]",
         outline:

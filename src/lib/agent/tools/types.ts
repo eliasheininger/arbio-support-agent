@@ -26,6 +26,42 @@ export type ToolGate = "auto" | "approval";
  */
 export const PROGRESS_TOOL = "update_progress";
 
+/**
+ * The tools that only look something up — the registry's "Reading" section.
+ *
+ * The dashboard uses this to tell the main points of an older case, one from
+ * before the agent named its stages, apart from the research behind them:
+ * every call that is *not* a read becomes a stage, and the reads before it
+ * fold underneath. Listed here, beside PROGRESS_TOOL, for the same reason —
+ * this file imports nothing, so the browser can have it.
+ *
+ * Reads are listed rather than actions on purpose. A new acting tool nobody
+ * adds here still shows as a main point; listing actions instead would let
+ * one quietly fold away. tests/milestones.test.ts holds this to the registry.
+ */
+/**
+ * What a `close_case` trace says when the close was refused — work was still
+ * open. It completes like any call, so only its title tells it apart from a
+ * close that happened, and the dashboard must not count it as the case
+ * closing. One constant so the registry that writes it and the dashboard
+ * that reads it cannot drift apart.
+ */
+export const CLOSE_REFUSED_TITLE = "Could not close ticket";
+
+export const READING_TOOLS: ReadonlySet<string> = new Set([
+  "find_booking",
+  "load_playbook",
+  "get_apartment",
+  "get_building",
+  "search_knowledge",
+  "search_ops_emails",
+  "search_web",
+  "check_availability",
+  "get_scheduled_work",
+  "get_lock_status",
+  "find_team_or_vendor",
+]);
+
 /** What the agent knows about the conversation it is answering. */
 export interface ToolContext {
   conversationId: string;

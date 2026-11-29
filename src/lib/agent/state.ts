@@ -115,6 +115,12 @@ export interface StoredAction {
   outcomeLabel?: string;
   detail?: string;
   /**
+   * Who the action involves, kept whole rather than only flattened into
+   * `detail`, so the dashboard can draw the name and the second line apart.
+   * Absent on actions recorded before it existed; those still have `detail`.
+   */
+  party?: { name: string; detail?: string };
+  /**
    * How this is described to the guest. Separate from `label`, which became
    * an instruction to the operator once human tasks existed — reusing one as
    * the other is how a guest gets told "Call the heating engineer for you".
@@ -505,6 +511,9 @@ export function decideApproval(
     guestLine: labels.guest,
     detail: approval.party
       ? [approval.party.name, approval.party.detail].filter(Boolean).join(" · ")
+      : undefined,
+    party: approval.party
+      ? { name: approval.party.name, detail: approval.party.detail }
       : undefined,
     status: "in_progress",
     startedAt: new Date().toISOString(),

@@ -41,6 +41,7 @@ import {
 import {
   asNumber,
   asString,
+  CLOSE_REFUSED_TITLE,
   PROGRESS_TOOL,
   type ToolContext,
   type ToolDefinition,
@@ -835,7 +836,7 @@ const closeTheCase: ToolDefinition = {
       if (out.asked === true) {
         doneTitle = "Suggested closing ticket";
       } else if (out.closed === false) {
-        doneTitle = "Could not close ticket";
+        doneTitle = CLOSE_REFUSED_TITLE;
         if (typeof out.why === "string") description = capitalize(out.why);
       }
     }
