@@ -15,12 +15,10 @@ import {
   decideApproval,
   ensureStateLoaded,
   findApproval,
+  handActionToPerson,
 } from "@/lib/agent/state";
-import { snapshotNow } from "@/lib/arbio/data";
-import {
-  findReservationsByPhone,
-  getAccessCodesForReservation,
-} from "@/lib/arbio/queries";
+import { resolveAccessRelease } from "@/lib/arbio/access-release";
+import { findReservationsByPhone } from "@/lib/arbio/queries";
 import { getConversation } from "@/lib/conversations/store";
 import { sendText } from "@/lib/whatsapp";
 
@@ -64,7 +62,15 @@ export async function POST(request: NextRequest): Promise<Response> {
   const conversation = await getConversation(outcome.approval.conversationId);
   let told = false;
 
-  if (conversation && decision === "approved" && outcome.action) {
+  const isInstantAccessCode =
+    outcome.action?.action === "request_access_code";
+
+  if (
+    conversation &&
+    decision === "approved" &&
+    outcome.action &&
+    !isInstantAccessCode
+  ) {
     // Say what is happening, and nothing more. No time, no cost — those are
     // only relayed once whoever is doing the work has confirmed them.
     const body = `${outcome.action.guestLine ?? "We are working on this"} — I will confirm as soon as it is arranged.`;
@@ -81,56 +87,52 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
   }
 
-  // Some approvals are the work, not a plan for it. Sending a door code is
-  // one message — the gate existed because anyone can claim to be the guest,
-  // and once a human has said yes there is nothing left to arrange. Leaving
-  // it "in progress" would strand the guest in the stairwell.
-  if (
-    conversation &&
-    decision === "approved" &&
-    outcome.action?.action === "request_access_code"
-  ) {
-    const reservation = findReservationsByPhone(conversation.waId)[0];
-    const codes = reservation
-      ? getAccessCodesForReservation(reservation.reservationId)
-      : [];
-    // Pick by the window the code is good for, not by its status label: the
-    // dataset marks a code "scheduled" right up until check-in, so matching
-    // on "active" finds nothing.
-    //
-    // Compared by date rather than by the minute. The snapshot is pinned to
-    // one morning while the situations play out across the day — S02's guest
-    // arrives at 23:40 on a code valid from 15:00 — so a minute-precise test
-    // against a 10:00 clock would refuse a code that is good tonight.
-    const today = snapshotNow().toISOString().slice(0, 10);
-    const valid = codes.filter((code) => {
-      const from = code.validFrom?.slice(0, 10) ?? "0000-00-00";
-      const until = code.validUntil?.slice(0, 10) ?? "9999-99-99";
-      return from <= today && today <= until;
-    });
-    const usable = valid[0];
+  // Some approvals are the work, not a plan for it. Sending a door code,
+  // Wi-Fi password, or key box code is one message — the gate existed because
+  // anyone can claim to be the guest, and once a human has said yes there is
+  // nothing left to arrange. Leaving it "in progress" would strand the guest.
+  if (decision === "approved" && outcome.action && isInstantAccessCode) {
+    const { action, approval } = outcome;
+    const release = resolveAccessRelease(
+      approval.subject,
+      conversation && findReservationsByPhone(conversation.waId)[0],
+    );
 
-    if (usable?.code) {
+    if (!conversation) {
+      handActionToPerson(
+        action.id,
+        approval.subject,
+        "The conversation could not be loaded, so nothing was sent.",
+      );
+    } else if (release.kind === "send") {
       const sent = await sendText({
         waId: conversation.waId,
-        body: `Your code is ${usable.code}. Enter it on the keypad and press the check mark.`,
+        body: release.text,
         author: "agent",
       });
-      completeAction(
-        outcome.action.id,
-        sent.ok
-          ? "Code sent to the guest."
-          : "Could not send the code to the guest.",
-        sent.ok ? "done" : "failed",
-      );
+      told = sent.ok;
+      if (sent.ok) {
+        completeAction(action.id, release.update);
+      } else {
+        handActionToPerson(
+          action.id,
+          approval.subject,
+          `Could not be sent on WhatsApp: ${sent.error}`,
+        );
+      }
     } else {
-      completeAction(
-        outcome.action.id,
-        codes.length === 0
-          ? "No access code on file for this booking — it has to be arranged another way."
-          : "A code exists but is not valid yet or has expired — check the dates.",
-        "failed",
-      );
+      // Nobody can be sent a code that is not on file. The job stays open on a
+      // person's desk, and the guest hears that somebody has it. Whoever we
+      // could not place is promised nothing.
+      handActionToPerson(action.id, approval.subject, release.reason);
+      const sent = await sendText({
+        waId: conversation.waId,
+        body: release.unverified
+          ? "A colleague will check this and come back to you here."
+          : `A colleague is looking up the ${approval.subject.replace("wifi", "Wi-Fi")} for you and will send it here.`,
+        author: "agent",
+      });
+      told = sent.ok;
     }
   }
 

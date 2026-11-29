@@ -14,6 +14,7 @@ import type { NextRequest } from "next/server";
 
 import {
   completeAction,
+  ensureStateLoaded,
   findAction,
   markProgress,
   openActionFor,
@@ -70,6 +71,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       { status: 400 },
     );
   }
+
+  await ensureStateLoaded();
 
   // Addressed either way round: a device knows the flat, a vendor knows who
   // they were called about.

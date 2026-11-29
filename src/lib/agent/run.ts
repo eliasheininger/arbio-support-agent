@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 
 import type { Content, Part } from "@google/genai";
 
+import { findReservationsByPhone } from "@/lib/arbio/queries";
 import type { Conversation } from "@/lib/conversations/types";
 
 import { record, summarise } from "./activity";
@@ -62,29 +63,19 @@ export type AgentTurn =
       toolCalls: ToolCallRecord[];
     };
 
-/**
- * Keeps the model honest about which flat it is talking about.
- *
- * Once `find_booking` has resolved a stay, later tools default to that
- * apartment rather than relying on the model to thread an id through every
- * call — a cheap way to remove a whole class of confident wrong answers.
- */
-function rememberBooking(context: ToolContext, output: unknown): void {
-  if (!output || typeof output !== "object") return;
-  const bookings = (output as { bookings?: unknown }).bookings;
-  if (!Array.isArray(bookings) || bookings.length === 0) return;
-  const first = bookings[0] as { reservationId?: string; unitId?: string };
-  context.reservationId ??= first.reservationId;
-  context.unitId ??= first.unitId;
-}
-
 export async function runAgentTurn(
   conversation: Conversation,
 ): Promise<AgentTurn> {
   const contents: Content[] = await openingContents(conversation);
+  // The flat is settled by the number they write from, before the model has
+  // said a word. Tools scope themselves to it, so it cannot wait for the model
+  // to think of calling find_booking.
+  const booking = findReservationsByPhone(conversation.waId)[0];
   const context: ToolContext = {
     conversationId: conversation.id,
     waId: conversation.waId,
+    reservationId: booking?.reservationId,
+    unitId: booking?.unitId,
   };
   const toolCalls: ToolCallRecord[] = [];
   const model = geminiModel();
@@ -178,7 +169,6 @@ export async function runAgentTurn(
         args,
         summary: summarise(outcome.output),
       });
-      if (name === "find_booking") rememberBooking(context, outcome.output);
       if (name === "escalate_to_human") escalated = true;
 
       responseParts.push({

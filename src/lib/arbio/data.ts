@@ -38,10 +38,23 @@ export interface Meta {
 export interface Property {
   resourceId: string;
   pmsId: string;
+  layer?: string;
+  parent?: string | null;
   city?: string;
   country?: string;
   nearby?: unknown;
+  houseRules?: unknown;
+  accessInfo?: {
+    parking?: ParkingInfo | null;
+    checkInSteps?: CheckInStep[];
+  } | null;
   operationalInfo?: unknown;
+}
+
+export interface ParkingInfo {
+  instructions?: string | null;
+  numberOfSpaces?: number | null;
+  parkingIncluded?: boolean | null;
 }
 
 export interface AccessMethod {
@@ -62,6 +75,20 @@ export interface CheckInStep {
     additionalInfo?: string | null;
   } | null;
   additionalInfo?: string | null;
+}
+
+export interface EquipmentItem {
+  resourceId?: string;
+  type?: string;
+  name?: string;
+  description?: string | null;
+  location?: string | null;
+  brand?: string | null;
+  model?: string | null;
+  status?: string | null;
+  statusNote?: string | null;
+  notes?: string | null;
+  suppressed?: boolean;
 }
 
 export interface Unit {
@@ -91,8 +118,11 @@ export interface Unit {
     } | null;
   };
   houseRules?: unknown;
-  equipmentAndAmenities?: unknown;
-  accessInfo?: { checkInSteps?: CheckInStep[] } | null;
+  equipmentAndAmenities?: EquipmentItem[];
+  accessInfo?: {
+    parking?: ParkingInfo | null;
+    checkInSteps?: CheckInStep[];
+  } | null;
   pointOfContacts?: unknown;
   operationalInfo?: unknown;
 }
@@ -109,6 +139,7 @@ export interface Reservation {
   checkOutTime?: string;
   totalPrice?: number;
   totalPaid?: number;
+  pricing?: { extras?: { name?: string; status?: string }[] };
   guest?: {
     fullName?: string;
     email?: string;
@@ -124,10 +155,17 @@ export interface Reservation {
   };
 }
 
+export interface KnowledgeLink {
+  resourceType?: string;
+  resourceId?: string;
+  linkMode?: string;
+}
+
 export interface KnowledgeEntry {
   resourceId: string;
   status?: string;
   aiEligible?: boolean;
+  links?: KnowledgeLink[];
   latestRevision?: {
     title?: string;
     summary?: string | null;
@@ -192,6 +230,24 @@ export const reservations = (): Reservation[] =>
   load<Reservation[]>("reservations");
 export const knowledge = (): KnowledgeEntry[] =>
   load<KnowledgeEntry[]>("knowledge");
+interface StoredThread {
+  reservationResourceId?: string | null;
+  messages?: { body?: string; sentBy?: string }[];
+}
+
+/**
+ * The automatic messages sent for one reservation, oldest first.
+ *
+ * These carry door codes and Wi-Fi passwords. Only the release of an approved
+ * access request may read them; no tool does.
+ */
+export const guideMessages = (reservationId: string): string[] =>
+  load<StoredThread[]>("conversations")
+    .filter((thread) => thread.reservationResourceId === reservationId)
+    .flatMap((thread) => thread.messages ?? [])
+    .filter((message) => message.sentBy === "Arbio (automatic message)")
+    .map((message) => message.body ?? "");
+
 export const jobs = (): Job[] => load<Job[]>("cleaning_and_repairs");
 export const people = (): Person[] => load<Person[]>("people");
 

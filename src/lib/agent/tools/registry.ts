@@ -11,6 +11,7 @@
 
 import { snapshotNow } from "@/lib/arbio/data";
 import {
+  earlyCheckInReady,
   findPeople,
   findReservationsByPhone,
   getJobsForUnit,
@@ -116,7 +117,11 @@ const getApartment: ToolDefinition = {
       return result({
         error: "No apartment known yet. Call find_booking first.",
       });
-    return result(getUnit(unitId) ?? { error: `No apartment ${unitId}` });
+    return result(
+      getUnit(unitId, { reservationId: context.reservationId }) ?? {
+        error: `No apartment ${unitId}`,
+      },
+    );
   },
 };
 
@@ -185,10 +190,13 @@ const searchKnowledgeBase: ToolDefinition = {
     },
     required: ["query"],
   },
-  execute(args) {
+  execute(args, context) {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
-    const hits = searchKnowledge(query);
+    const hits = searchKnowledge(query, {
+      unitId: context.unitId,
+      reservationId: context.reservationId,
+    });
     return result(
       hits.length > 0
         ? { hits }
@@ -272,7 +280,7 @@ const raiseJob: ToolDefinition = {
   parameters: {
     type: "object",
     properties: {
-      department: { type: "string", enum: ["maintenance", "cleaning"] },
+      department: { type: "string", enum: ["maintenance", "housekeeping"] },
       summary: {
         type: "string",
         description: "One line, as a technician would read it.",
@@ -662,27 +670,16 @@ const changeBooking: ToolDefinition = {
     // departure cleaning and no repair is planned, the guest is told the flat
     // is ready — automatically, today, with no human in it. Gating that would
     // be us being more cautious than Arbio asked for.
-    if (rawChange === "early_checkin" && context.unitId) {
-      const today = snapshotNow().toISOString().slice(0, 10);
-      const todaysJobs = getJobsForUnit(context.unitId, 30).filter(
-        (job) => job.scheduledDate === today,
-      );
-      const cleaning = todaysJobs.find((job) => job.department === "cleaning");
-      const repairPlanned = todaysJobs.some(
-        (job) => job.department === "maintenance" && job.status !== "Finished",
-      );
-      const cleaningDone =
-        cleaning !== undefined &&
-        (cleaning.status === "Finished" || Boolean(cleaning.finishedAt));
-
-      if (cleaningDone && !repairPlanned) {
+    if (rawChange === "early_checkin") {
+      const early = earlyCheckInReady(context.reservationId);
+      if (early.ready) {
         const beforeNoon = snapshotNow().getHours() < 12;
         return result({
           earlyCheckInAvailable: true,
           tellGuest: beforeNoon
             ? "The apartment is ready from 12:00."
             : "The apartment is ready now.",
-          basis: `Departure cleaning finished${cleaning?.finishedAt ? ` at ${cleaning.finishedAt}` : ""}, no repair planned today.`,
+          basis: `Departure cleaning finished${early.finishedAt ? ` at ${early.finishedAt}` : ""}, no repair planned today.`,
         });
       }
     }
