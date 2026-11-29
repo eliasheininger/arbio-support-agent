@@ -23,7 +23,12 @@ import { record, summarise } from "./activity";
 import { finishToolStep, markProgress, startToolStep } from "./state";
 import { callModel, geminiModel, openingContents } from "./gemini";
 import { describeToolCall, TOOLS_BY_NAME } from "./tools/registry";
-import type { ApprovalProposal, ToolContext, ToolOutcome } from "./tools/types";
+import {
+  PROGRESS_TOOL,
+  type ApprovalProposal,
+  type ToolContext,
+  type ToolOutcome,
+} from "./tools/types";
 
 /**
  * How many times the model may call tools before it has to answer.
@@ -202,7 +207,8 @@ export async function runAgentTurn(
 
       toolCalls.push({ name, args, gate: "auto", output: outcome.output });
       // Reading the booking, the flat or the job list is the investigation.
-      markProgress(conversation.id, "investigated");
+      // Naming the stage is not: it reads nothing.
+      if (name !== PROGRESS_TOOL) markProgress(conversation.id, "investigated");
       note("tool", name, {
         gate: "auto",
         args,
@@ -217,6 +223,15 @@ export async function runAgentTurn(
           response: { result: outcome.output },
         },
       });
+    }
+
+    // A stage update needs nothing back from the model. When it came with the
+    // reply, the reply is the answer, and asking the model again would spend
+    // a whole round trip to hear "ok". This is what keeps progress inside the
+    // agent's own call rather than costing one of its own.
+    if (text && calls.every((call) => call.name === PROGRESS_TOOL)) {
+      note("turn", "replied with a stage update", { summary: text });
+      return { kind: "reply", text, model, toolCalls, escalated };
     }
 
     contents.push({ role: "user", parts: responseParts });

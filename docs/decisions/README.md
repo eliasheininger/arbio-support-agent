@@ -23,3 +23,4 @@ to a page.
 - [0007 — Vonage as a second WhatsApp provider](0007-vonage-as-a-second-whatsapp-provider.md)
 - [0008 — Tavily for live web search](0008-tavily-for-web-search.md)
 - [0010 — Gemini 4 Neon as the default model](0010-gemini-4-neon-as-the-default-model.md)
+- [0011 — Case stages, named in the agent's own turn](0011-case-stages-named-in-the-agents-own-turn.md)

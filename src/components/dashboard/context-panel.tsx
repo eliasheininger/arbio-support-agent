@@ -2,11 +2,30 @@
 
 import * as React from "react";
 import {
+  Archive,
+  ArrowLeftRight,
+  BookOpen,
+  Building2,
+  CalendarClock,
   CalendarDays,
+  CalendarSearch,
   Check,
+  ChevronRight,
+  ClipboardList,
+  Coins,
+  Globe,
   House,
+  KeyRound,
+  LoaderCircle,
+  Mail,
+  Phone,
+  Route,
+  Search,
   TriangleAlert,
   UserRound,
+  Users,
+  Wrench,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "cn";
 
@@ -14,7 +33,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ActiveAction, AgentStep, Conversation } from "@/lib/domain/types";
+import { PROGRESS_TOOL } from "@/lib/agent/tools/types";
+import type {
+  ActiveAction,
+  AgentStep,
+  CasePhase,
+  Conversation,
+} from "@/lib/domain/types";
 import { timeOf } from "@/lib/time";
 
 const PANEL =
@@ -34,7 +59,7 @@ export function ContextPanel({
   onCompleteAction: (actionId: string, update: string) => void;
   onTakeOverAction: (actionId: string) => void;
 }) {
-  const { details, steps, activeActions } = conversation;
+  const { details, steps, phases, activeActions } = conversation;
 
   // Only a task still waiting on a person belongs in "Needs you". Everything
   // else — what the agent is doing, and anything already finished by either
@@ -118,20 +143,27 @@ export function ContextPanel({
         <Card className={cn(PANEL)}>
           <CardHeader>
             <CardTitle className="truncate text-sm leading-6 font-medium text-label">
-              Agent Activity
+              Progress
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {steps.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No agent actions yet.
-              </p>
-            ) : (
+            {/* Stages when the agent has named them. A case where it never
+                did — or one from before stages existed — shows its traces
+                on their own, so its history does not vanish. */}
+            {phases.length > 0 ? (
               <ol className="flex flex-col gap-2">
-                {steps.map((step) => (
-                  <StepRow key={step.id} step={step} />
+                {phases.map((phase) => (
+                  <PhaseRow key={phase.id} phase={phase} />
                 ))}
               </ol>
+            ) : steps.length > 0 ? (
+              <ol className="flex flex-col gap-1.5">
+                {steps.map((step) => (
+                  <TraceRow key={step.id} step={step} />
+                ))}
+              </ol>
+            ) : (
+              <p className="text-sm text-muted-foreground">No progress yet.</p>
             )}
           </CardContent>
         </Card>
@@ -141,56 +173,169 @@ export function ContextPanel({
 }
 
 /**
- * One tool call in the Agent Activity panel.
+ * One stage of the case: a dashed ring while it is still being worked, a
+ * filled check once the case has moved past it.
  *
- * Uses the present-tense title with a spinning ring while running, then flips
- * to the past-tense title with a filled check once finished.
+ * Its tool calls fold underneath, opened from the row itself — the count and
+ * chevron sit at the end of the stage's own line, so the list stays one row
+ * per stage. Folded because the stage is what an operator scans for, "where
+ * is this case?", and the calls are the evidence, wanted when the answer
+ * looks wrong.
  */
-function StepRow({ step }: { step: AgentStep }) {
-  const isRunning = step.status === "running";
-  const isError = step.status === "error";
-  const title = isRunning ? step.runningTitle : step.doneTitle;
-  const stateLabel = isRunning
-    ? "in progress"
-    : isError
-      ? "failed"
-      : "done";
+function PhaseRow({ phase }: { phase: CasePhase }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const listId = React.useId();
+  const done = phase.status === "done";
+  const count = phase.steps.length;
+  const failed = phase.steps.some((step) => step.status === "error");
+
+  const marker = (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-full",
+        done
+          ? "bg-primary text-primary-foreground"
+          : "border-[1.5px] border-dashed border-muted-foreground/55",
+      )}
+    >
+      {done && <Check className="size-2.5" strokeWidth={3.5} />}
+    </span>
+  );
+
+  const title = (
+    <span
+      className={cn(
+        "min-w-0 flex-1 truncate text-sm leading-5",
+        done ? "text-foreground/90" : "font-medium text-foreground",
+      )}
+    >
+      {phase.title}
+      <span className="sr-only">{done ? " (done)" : " (in progress)"}</span>
+    </span>
+  );
+
+  if (count === 0) {
+    return (
+      <li className="flex items-center gap-2.5 py-0.5">
+        {marker}
+        {title}
+      </li>
+    );
+  }
 
   return (
-    <li className="flex items-start gap-2.5 py-0.5">
-      <span
+    <li>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((value) => !value)}
+        className="group flex w-full items-center gap-2.5 rounded-sm py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {marker}
+        {title}
+        <span className="flex shrink-0 items-center gap-1 text-xs leading-4 text-muted-foreground group-hover:text-foreground">
+          {failed && (
+            <TriangleAlert aria-hidden className="size-3 text-destructive" />
+          )}
+          {count}
+          <span className="sr-only">
+            {count === 1 ? " step" : " steps"}
+            {failed ? ", one or more failed" : ""}
+          </span>
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "size-3.5 transition-transform motion-reduce:transition-none",
+              expanded && "rotate-90",
+            )}
+          />
+        </span>
+      </button>
+
+      {expanded && (
+        // The rule runs down from the middle of the marker, and the traces
+        // start where the stage title does.
+        <ol
+          id={listId}
+          className="mt-1 ml-[7px] flex flex-col gap-1.5 border-l border-border py-0.5 pl-[18px]"
+        >
+          {phase.steps.map((step) => (
+            <TraceRow key={step.id} step={step} />
+          ))}
+        </ol>
+      )}
+    </li>
+  );
+}
+
+/** What kind of call a trace is, at a glance. */
+const TRACE_ICONS: Record<string, LucideIcon> = {
+  find_booking: CalendarSearch,
+  get_apartment: House,
+  get_building: Building2,
+  load_playbook: BookOpen,
+  search_knowledge: Search,
+  search_web: Globe,
+  search_ops_emails: Mail,
+  get_scheduled_work: ClipboardList,
+  get_lock_status: KeyRound,
+  find_team_or_vendor: Users,
+  check_availability: CalendarDays,
+  raise_job: ClipboardList,
+  escalate_to_human: UserRound,
+  close_case: Archive,
+  [PROGRESS_TOOL]: Route,
+  dispatch_vendor: Wrench,
+  offer_compensation: Coins,
+  request_access_code: KeyRound,
+  offer_move: ArrowLeftRight,
+  change_booking: CalendarClock,
+  contact_owner: Phone,
+};
+
+/**
+ * One tool call, as a trace: an icon for the kind of call, what it did, and
+ * what came back.
+ *
+ * No check marks. Those belong to stages, and a column of them made every
+ * lookup read like a milestone. A call that is still running turns its icon
+ * into a spinner; one that failed shows the warning in red.
+ */
+function TraceRow({ step }: { step: AgentStep }) {
+  const running = step.status === "running";
+  const failed = step.status === "error";
+  const Icon = failed
+    ? TriangleAlert
+    : running
+      ? LoaderCircle
+      : (TRACE_ICONS[step.tool] ?? Route);
+
+  return (
+    <li className="flex items-start gap-2 text-xs leading-4">
+      <Icon
         aria-hidden
         className={cn(
-          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full",
-          isRunning &&
-            "border-[1.5px] border-muted-foreground/25 border-t-foreground motion-safe:animate-spin",
-          step.status === "done" && "bg-primary text-primary-foreground",
+          "mt-px size-3.5 shrink-0",
+          failed ? "text-destructive" : "text-muted-foreground",
+          running && "motion-safe:animate-spin",
         )}
-      >
-        {step.status === "done" && (
-          <Check className="size-2.5" strokeWidth={3.5} />
-        )}
-        {isError && <TriangleAlert className="size-4 text-destructive" />}
-      </span>
-
+      />
       <div className="min-w-0 flex-1">
         <p
           className={cn(
-            "truncate text-sm leading-5 font-normal",
-            isRunning
-              ? "text-foreground"
-              : isError
-                ? "text-destructive"
-                : "text-foreground/90",
+            "truncate",
+            failed ? "text-destructive" : "text-foreground/80",
           )}
         >
-          {title}
-          <span className="sr-only"> ({stateLabel})</span>
+          {running ? step.runningTitle : step.doneTitle}
+          <span className="sr-only">
+            {running ? " (running)" : failed ? " (failed)" : ""}
+          </span>
         </p>
         {step.description && (
-          <p className="truncate text-xs leading-4 text-muted-foreground">
-            {step.description}
-          </p>
+          <p className="truncate text-muted-foreground">{step.description}</p>
         )}
       </div>
     </li>

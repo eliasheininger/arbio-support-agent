@@ -1,4 +1,4 @@
-import type { AgentStep, Conversation } from "@/lib/domain/types";
+import type { AgentStep, CasePhase, Conversation } from "@/lib/domain/types";
 
 /**
  * Fixture data for the dashboard.
@@ -67,6 +67,36 @@ function sampleSteps(count: number): AgentStep[] {
   return all.slice(0, count);
 }
 
+/**
+ * The sample steps as two stages: the first three lookups investigate, the
+ * rest arrange the fix. Whichever stage holds the last step is the open one.
+ */
+function samplePhases(steps: AgentStep[]): CasePhase[] {
+  if (steps.length === 0) return [];
+  const investigating = steps.slice(0, 3);
+  const arranging = steps.slice(3);
+  const phases: CasePhase[] = [
+    {
+      id: "phase-1",
+      title: "Investigating the leak",
+      status: arranging.length > 0 ? "done" : "open",
+      startedAt: at("16:32"),
+      completedAt: arranging.length > 0 ? at("16:32") : undefined,
+      steps: investigating,
+    },
+  ];
+  if (arranging.length > 0) {
+    phases.push({
+      id: "phase-2",
+      title: "Arranging a plumber",
+      status: "open",
+      startedAt: at("16:32"),
+      steps: arranging,
+    });
+  }
+  return phases;
+}
+
 /** The conversation the demo opens on: the blocked sink at the Nauen flat. */
 const nauen: Conversation = {
   id: "nauen-rental-issue",
@@ -126,6 +156,7 @@ const nauen: Conversation = {
   },
   activeActions: [],
   steps: sampleSteps(5),
+  phases: samplePhases(sampleSteps(5)),
 };
 
 /** Titles for the remaining conversations, matching the design. */
@@ -205,6 +236,7 @@ function placeholder(
     ],
     activeActions: [],
     steps: sampleSteps(Math.min(doneCount, 5)),
+    phases: samplePhases(sampleSteps(Math.min(doneCount, 5))),
   };
 }
 
