@@ -73,6 +73,7 @@ interface Row {
 function toState(row: Row): AgentState {
   const rest = (row.state ?? {}) as Partial<AgentState>;
   return {
+    title: rest.title,
     approvals: rest.approvals ?? [],
     actions: rest.actions ?? [],
     events: rest.events ?? [],
