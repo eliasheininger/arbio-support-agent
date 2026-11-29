@@ -1,7 +1,9 @@
 "use client";
 
+import * as React from "react";
 import {
   Bot,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleDot,
@@ -21,6 +23,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ActorDot } from "@/components/dashboard/actor-tag";
 
@@ -187,6 +194,7 @@ export function ConversationNav({
   onModeChange,
   onDeleteChat,
 }: ConversationNavProps) {
+  const [closedOpen, setClosedOpen] = React.useState(false);
   return (
     <ScrollArea className="h-full">
       <nav
@@ -206,32 +214,7 @@ export function ConversationNav({
           );
           if (items.length === 0) return null;
 
-          return (
-            <section key={section.status}>
-              <h2 className="flex items-center gap-1.5 px-2 text-sm leading-6 font-medium text-label">
-                {(() => {
-                  const Icon = SECTION_ICON[section.status];
-                  return (
-                    <Icon
-                      aria-hidden
-                      className={cn(
-                        "size-3.5 shrink-0",
-                        // Orange because somebody has to do something —
-                        // the same orange as every other "your move" mark on
-                        // the screen. Ongoing and Closed stay grey: they say
-                        // where a case is, not whose move it is.
-                        section.status === "needs_attention" && "text-human",
-                      )}
-                    />
-                  );
-                })()}
-                {/* Clipped, not wrapped: a two-line "Need Attention" pushes
-                    the rows below it out of step with the other sections and
-                    turns a scannable list into a ragged one. The icon stays
-                    whole, so the bucket is still readable once the words
-                    are not. */}
-                <span className="truncate">{section.label}</span>
-              </h2>
+          const list = (
               <ul className="mt-[11px] flex flex-col">
                 {items.map((conversation) => {
                   const isSelected = conversation.id === selectedId;
@@ -264,6 +247,85 @@ export function ConversationNav({
                   );
                 })}
               </ul>
+          );
+
+          // Closed cases are history: folded away under a count, so the list
+          // leads with what still needs doing. Opens by itself when the case
+          // on screen is one of them, so the selected row is never hidden.
+          if (section.status === "closed") {
+            const open = closedOpen || items.some((c) => c.id === selectedId);
+            return (
+              <Collapsible
+                key={section.status}
+                open={open}
+                onOpenChange={setClosedOpen}
+                render={<section />}
+              >
+                <h2 className="text-sm leading-6 font-medium text-label">
+                  <CollapsibleTrigger className="group/closed flex w-full items-center gap-1.5 rounded-md px-2 text-left transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+                {(() => {
+                  const Icon = SECTION_ICON[section.status];
+                  return (
+                    <Icon
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        // Orange because somebody has to do something —
+                        // the same orange as every other "your move" mark on
+                        // the screen. Ongoing and Closed stay grey: they say
+                        // where a case is, not whose move it is.
+                      )}
+                    />
+                  );
+                })()}
+                {/* Clipped, not wrapped: a two-line "Need Attention" pushes
+                    the rows below it out of step with the other sections and
+                    turns a scannable list into a ragged one. The icon stays
+                    whole, so the bucket is still readable once the words
+                    are not. */}
+                <span className="truncate">{section.label}</span>
+
+                    <span className="text-timestamp tabular-nums">
+                      {items.length}
+                    </span>
+                    <ChevronRight
+                      aria-hidden
+                      className="ml-auto size-3.5 shrink-0 transition-transform duration-200 group-data-[panel-open]/closed:rotate-90 motion-reduce:transition-none"
+                    />
+                  </CollapsibleTrigger>
+                </h2>
+                <CollapsibleContent>{list}</CollapsibleContent>
+              </Collapsible>
+            );
+          }
+
+          return (
+            <section key={section.status}>
+              <h2 className="flex items-center gap-1.5 px-2 text-sm leading-6 font-medium text-label">
+                {(() => {
+                  const Icon = SECTION_ICON[section.status];
+                  return (
+                    <Icon
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        // Orange because somebody has to do something —
+                        // the same orange as every other "your move" mark on
+                        // the screen. Ongoing and Closed stay grey: they say
+                        // where a case is, not whose move it is.
+                        section.status === "needs_attention" && "text-human",
+                      )}
+                    />
+                  );
+                })()}
+                {/* Clipped, not wrapped: a two-line "Need Attention" pushes
+                    the rows below it out of step with the other sections and
+                    turns a scannable list into a ragged one. The icon stays
+                    whole, so the bucket is still readable once the words
+                    are not. */}
+                <span className="truncate">{section.label}</span>
+              </h2>
+              {list}
             </section>
           );
         })}
