@@ -25,7 +25,7 @@ import { isReaction } from "@/lib/whatsapp/normalize";
 import { SYSTEM_PROMPT } from "./prompt";
 
 /** Override with GEMINI_MODEL. A fast model, because tenants wait on it. */
-export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-4-neon";
 
 /**
  * How much history the model sees. Enough for a support thread; bounded so a

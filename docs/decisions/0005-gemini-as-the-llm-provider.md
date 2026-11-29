@@ -13,7 +13,7 @@ simulator, with no tools yet.
 ## Decision
 
 Use **Google Gemini** through the official `@google/genai` SDK, with
-`gemini-3.8-flash` as the default model (`GEMINI_MODEL` overrides it).
+`gemini-4-neon` as the default model (`GEMINI_MODEL` overrides it).
 
 - **One module talks to the provider.** `src/lib/agent/gemini.ts` maps the
   transcript onto Gemini's chat format and returns text. Nothing else imports
