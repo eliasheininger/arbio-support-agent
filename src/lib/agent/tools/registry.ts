@@ -12,6 +12,7 @@
 import { snapshotNow } from "@/lib/arbio/data";
 import {
   checkAvailability,
+  earlyCheckInReady,
   findPeople,
   findReservationsByPhone,
   getJobsForUnit,
@@ -185,7 +186,7 @@ const findBooking: ToolDefinition = {
 const getApartment: ToolDefinition = {
   name: "get_apartment",
   description:
-    "Details of the apartment: type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
+    "Details of the apartment: street, postal code and city, type, floor, where it is in the building, what is in it, heating and boiler, the fuse box, the Wi-Fi network name and where the router is, and the check-in steps. Door codes and the Wi-Fi password are NOT included — use request_access_code for those.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -219,7 +220,9 @@ const getApartment: ToolDefinition = {
     const resolved = authorizedUnitId(args, context);
     if (!resolved.ok) return result({ error: resolved.error });
     return result(
-      getUnit(resolved.unitId) ?? { error: `No apartment ${resolved.unitId}` },
+      getUnit(resolved.unitId, { reservationId: context.reservationId }) ?? {
+        error: `No apartment ${resolved.unitId}`,
+      },
     );
   },
 };
@@ -332,7 +335,10 @@ const searchKnowledgeBase: ToolDefinition = {
   execute(args, context) {
     const query = asString(args.query);
     if (!query) return result({ error: "query is required" });
-    const hits = searchKnowledge(query, { unitId: context.unitId });
+    const hits = searchKnowledge(query, {
+      unitId: context.unitId,
+      reservationId: context.reservationId,
+    });
     return result(
       hits.length > 0
         ? { hits }
@@ -355,7 +361,7 @@ const searchWebTool: ToolDefinition = {
       query: {
         type: "string",
         description:
-          "Specific search query, including appliance model/error code or the apartment's street, postal code and city.",
+          "Specific search query, including appliance model/error code or the address from get_apartment. Never put a guest's name, phone number, booking or any code in it.",
       },
       topic: {
         type: "string",
@@ -1192,33 +1198,16 @@ const changeBooking: ToolDefinition = {
     // departure cleaning and no repair is planned, the guest is told the flat
     // is ready — automatically, today, with no human in it. Gating that would
     // be us being more cautious than Arbio asked for.
-    if (rawChange === "early_checkin" && context.unitId) {
-      const today = snapshotNow().toISOString().slice(0, 10);
-      const todaysJobs = getJobsForUnit(context.unitId, 30).filter(
-        (job) => job.scheduledDate === today,
-      );
-      const cleaning = todaysJobs.find(
-        (job) =>
-          job.department === "housekeeping" || job.department === "cleaning",
-      );
-      const repairPlanned = todaysJobs.some(
-        (job) =>
-          job.department === "maintenance" &&
-          job.status?.toLowerCase() !== "finished",
-      );
-      const cleaningDone =
-        cleaning !== undefined &&
-        (cleaning.status?.toLowerCase() === "finished" ||
-          Boolean(cleaning.finishedAt));
-
-      if (cleaningDone && !repairPlanned) {
+    if (rawChange === "early_checkin") {
+      const early = earlyCheckInReady(context.reservationId);
+      if (early.ready) {
         const beforeNoon = snapshotNow().getHours() < 12;
         return result({
           earlyCheckInAvailable: true,
           tellGuest: beforeNoon
             ? "The apartment is ready from 12:00."
             : "The apartment is ready now.",
-          basis: `Departure cleaning finished${cleaning?.finishedAt ? ` at ${cleaning.finishedAt}` : ""}, no repair planned today.`,
+          basis: `Departure cleaning finished${early.finishedAt ? ` at ${early.finishedAt}` : ""}, no repair planned today.`,
         });
       }
     }
