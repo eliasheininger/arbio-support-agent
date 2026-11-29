@@ -13,6 +13,7 @@ import type { StructuredCall } from "@/lib/agent/gemini";
 import {
   clearAgentState,
   clearConversationTitle,
+  deleteAgentState,
   getAgentState,
   startToolStep,
 } from "@/lib/agent/state";
@@ -22,6 +23,7 @@ import {
   sanitizeTitle,
 } from "@/lib/agent/titler";
 import {
+  deleteConversation,
   getConversation,
   recordInbound,
 } from "@/lib/conversations/store";
@@ -176,6 +178,22 @@ describe("maybeTitleConversation", () => {
     const fourth = await maybeTitleConversation(id, { callModel: m.callModel });
     assert.equal(fourth.status, "titled");
     assert.equal(m.calls.length, 3);
+  });
+
+  it("does not write a title for a chat deleted while the model was answering", async () => {
+    const waId = newGuest();
+    const id = await guestSays(waId, "The heater in the bedroom stopped working");
+
+    const callModel = async (): Promise<string> => {
+      await deleteConversation(id);
+      await deleteAgentState(id);
+      return JSON.stringify({ ready: true, title: "Broken bedroom heater" });
+    };
+
+    const outcome = await maybeTitleConversation(id, { callModel });
+    assert.equal(outcome.status, "skipped");
+    assert.equal(await getConversation(id), undefined);
+    assert.equal(getAgentState(id).title, undefined);
   });
 
   it("respects AUTO_TITLE_MODE=off and never throws on model failure", async () => {

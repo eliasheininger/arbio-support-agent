@@ -261,6 +261,15 @@ export const postgresStore: ConversationStore = {
     `;
   },
 
+  async deleteConversation(id) {
+    const deleted = await db()<Array<{ id: string }>>`
+      delete from public.complaints
+      where conversation_id = ${id} and direction is not null
+      returning id
+    `;
+    return deleted.length > 0;
+  },
+
   async reset() {
     if (!isLocalDatabase()) {
       throw new ResetRefusedError(
