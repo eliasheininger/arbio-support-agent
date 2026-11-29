@@ -2,22 +2,54 @@
 
 import * as React from "react";
 import {
+  Archive,
+  ArrowLeftRight,
+  BookOpen,
+  Building2,
+  CalendarClock,
   CalendarDays,
+  CalendarSearch,
   Check,
+  ChevronRight,
+  ClipboardList,
+  Coins,
+  Globe,
   House,
+  KeyRound,
+  LoaderCircle,
   Mail,
   Phone,
+  Route,
+  Search,
   TriangleAlert,
   UserRound,
+  Users,
+  Wrench,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "cn";
 
-import { ActorDot, ActorTag, type ActorState } from "@/components/dashboard/actor-tag";
+import {
+  ActorDot,
+  ActorTag,
+  type ActorState,
+} from "@/components/dashboard/actor-tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ActiveAction, AgentStep, Conversation } from "@/lib/domain/types";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { PROGRESS_TOOL } from "@/lib/agent/tools/types";
+import type {
+  ActiveAction,
+  AgentStep,
+  CasePhase,
+  Conversation,
+} from "@/lib/domain/types";
 import { timeOf } from "@/lib/time";
 
 const PANEL =
@@ -37,7 +69,7 @@ export function ContextPanel({
   onCompleteAction: (actionId: string, update: string) => void;
   onTakeOverAction: (actionId: string) => void;
 }) {
-  const { details, steps, activeActions } = conversation;
+  const { details, steps, phases, activeActions } = conversation;
 
   // Only a task still waiting on a person belongs in "Needs you". Everything
   // else — what the agent is doing, and anything already finished by either
@@ -56,7 +88,7 @@ export function ContextPanel({
       <div className="flex flex-col gap-4 py-5 pr-6 pl-3">
         {/* Work waiting on a person is not the same as work in flight, and
             drawing them the same way is how a to-do gets mistaken for a
-            progress bar and nobody picks up the phone. The orange ring is
+            progress bar and nobody picks up the phone. The orange frame is
             the loudest thing in this pane for exactly that reason. */}
         {yourTasks.length > 0 && (
           <Card className={cn(PANEL, "border-human/40")}>
@@ -80,8 +112,8 @@ export function ContextPanel({
         )}
 
         {/* Mixed by nature — the agent's open work and everything either of
-            them has already finished — so the card itself takes no colour
-            and each row says whose it was. */}
+            them has already finished — so the card takes no colour and each
+            row says whose it was. */}
         {agentWork.length > 0 && (
           <Card className={cn(PANEL)}>
             <CardHeader>
@@ -125,24 +157,32 @@ export function ContextPanel({
 
         <Card className={cn(PANEL)}>
           <CardHeader>
-            {/* Every line in here is the agent's, so the blue sits on the
-                heading rather than being repeated down the list. */}
+            {/* Stages and traces are the agent narrating itself, so the blue
+                sits once on the heading rather than being repeated down
+                every row. */}
             <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium text-label">
               <ActorDot actor="agent" />
-              <span className="truncate">Agent Activity</span>
+              <span className="truncate">Progress</span>
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {steps.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No agent actions yet.
-              </p>
-            ) : (
+            {/* Stages when the agent has named them. A case where it never
+                did — or one from before stages existed — shows its traces
+                on their own, so its history does not vanish. */}
+            {phases.length > 0 ? (
               <ol className="flex flex-col gap-2">
-                {steps.map((step) => (
-                  <StepRow key={step.id} step={step} />
+                {phases.map((phase) => (
+                  <PhaseRow key={phase.id} phase={phase} />
                 ))}
               </ol>
+            ) : steps.length > 0 ? (
+              <ol className="flex flex-col gap-2">
+                {steps.map((step, index) => (
+                  <TraceRow key={step.id} step={step} index={index} />
+                ))}
+              </ol>
+            ) : (
+              <p className="text-sm text-muted-foreground">No progress yet.</p>
             )}
           </CardContent>
         </Card>
@@ -152,61 +192,196 @@ export function ContextPanel({
 }
 
 /**
- * One tool call in the Agent Activity panel.
+ * One stage of the case: a dashed ring while it is still being worked, a
+ * filled check once the case has moved past it.
  *
- * Uses the present-tense title with a spinning ring while running, then flips
- * to the past-tense title with a filled check once finished. The ring's
- * leading edge is the agent blue — this list is the agent talking about
- * itself, and a neutral spinner here would be the one piece of live work on
- * the screen that does not say whose it is.
+ * Its tool calls fold underneath, opened from the row itself — the count and
+ * chevron sit at the end of the stage's own line, so the list stays one row
+ * per stage. Folded because the stage is what an operator scans for, "where
+ * is this case?", and the calls are the evidence, wanted when the answer
+ * looks wrong.
+ *
+ * Motion is there to say what changed, and only that: a new stage fades in,
+ * the check pops when the case moves past a stage, the dashed ring turns
+ * while one of the stage's calls is running, the fold slides open and its
+ * traces follow one after another. All of it stands still under
+ * prefers-reduced-motion.
  */
-function StepRow({ step }: { step: AgentStep }) {
-  const isRunning = step.status === "running";
-  const isError = step.status === "error";
-  const title = isRunning ? step.runningTitle : step.doneTitle;
-  const stateLabel = isRunning
-    ? "in progress"
-    : isError
-      ? "failed"
-      : "done";
+function PhaseRow({ phase }: { phase: CasePhase }) {
+  const done = phase.status === "done";
+  const count = phase.steps.length;
+  const failed = phase.steps.some((step) => step.status === "error");
+  const working = phase.steps.some((step) => step.status === "running");
+
+  const marker = (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-full transition-colors duration-300",
+        done && "bg-primary text-primary-foreground",
+        !done &&
+          !working &&
+          "border-[1.5px] border-dashed border-muted-foreground/55",
+        // Blue while it turns: this is the agent working, and it is the
+        // only moving thing in the card that could be mistaken for a job
+        // somebody has to pick up.
+        !done &&
+          working &&
+          "border-[1.5px] border-dashed border-agent motion-safe:animate-[spin_2.5s_linear_infinite]",
+      )}
+    >
+      {done && (
+        <Check
+          className="size-2.5 motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-50 motion-safe:duration-300"
+          strokeWidth={3.5}
+        />
+      )}
+    </span>
+  );
+
+  // A stage that has just been named slides in from the left, so the eye
+  // goes to it; on first paint every row does, once, which reads as the
+  // list arriving rather than as noise.
+  const arrive =
+    "motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-left-1 motion-safe:duration-300";
+
+  const title = (
+    <span
+      className={cn(
+        "min-w-0 flex-1 truncate text-sm leading-5",
+        done ? "text-foreground/90" : "font-medium text-foreground",
+      )}
+    >
+      {phase.title}
+      <span className="sr-only">{done ? " (done)" : " (in progress)"}</span>
+    </span>
+  );
+
+  if (count === 0) {
+    return (
+      <li className={cn("flex items-center gap-2.5 py-0.5", arrive)}>
+        {marker}
+        {title}
+      </li>
+    );
+  }
 
   return (
-    <li className="flex items-start gap-2.5 py-0.5">
-      <span
+    <li className={arrive}>
+      <Collapsible>
+        <CollapsibleTrigger className="group flex w-full items-center gap-2.5 rounded-sm py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          {marker}
+          {title}
+          <span className="flex shrink-0 items-center gap-1 text-xs leading-4 text-muted-foreground transition-colors group-hover:text-foreground">
+            {failed && (
+              <TriangleAlert aria-hidden className="size-3 text-destructive" />
+            )}
+            {count}
+            <span className="sr-only">
+              {count === 1 ? " step" : " steps"}
+              {failed ? ", one or more failed" : ""}
+            </span>
+            <ChevronRight
+              aria-hidden
+              className="size-3.5 transition-transform duration-200 ease-out group-data-[panel-open]:rotate-90 motion-reduce:transition-none"
+            />
+          </span>
+        </CollapsibleTrigger>
+
+        <CollapsibleContent>
+          {/* Spacing inside the panel, not a margin on it, so the height
+              animation starts from a true zero. The rule runs down from the
+              middle of the marker, and the traces start where the stage
+              title does. */}
+          <div className="pt-1.5">
+            <ol className="ml-[7px] flex flex-col gap-2 border-l border-border py-1 pl-[18px]">
+              {phase.steps.map((step, index) => (
+                <TraceRow key={step.id} step={step} index={index} />
+              ))}
+            </ol>
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </li>
+  );
+}
+
+/** What kind of call a trace is, at a glance. */
+const TRACE_ICONS: Record<string, LucideIcon> = {
+  find_booking: CalendarSearch,
+  get_apartment: House,
+  get_building: Building2,
+  load_playbook: BookOpen,
+  search_knowledge: Search,
+  search_web: Globe,
+  search_ops_emails: Mail,
+  get_scheduled_work: ClipboardList,
+  get_lock_status: KeyRound,
+  find_team_or_vendor: Users,
+  check_availability: CalendarDays,
+  raise_job: ClipboardList,
+  escalate_to_human: UserRound,
+  close_case: Archive,
+  [PROGRESS_TOOL]: Route,
+  dispatch_vendor: Wrench,
+  offer_compensation: Coins,
+  request_access_code: KeyRound,
+  offer_move: ArrowLeftRight,
+  change_booking: CalendarClock,
+  contact_owner: Phone,
+};
+
+/**
+ * One tool call, as a trace: an icon for the kind of call and what it did,
+ * on one line.
+ *
+ * No check marks. Those belong to stages, and a column of them made every
+ * lookup read like a milestone. No second line either: what came back is in
+ * the tooltip, and read out to screen readers, so the list stays airy. A call
+ * that is still running turns its icon into a spinner; one that failed shows
+ * the warning in red.
+ */
+function TraceRow({ step, index = 0 }: { step: AgentStep; index?: number }) {
+  const running = step.status === "running";
+  const failed = step.status === "error";
+  const Icon = failed
+    ? TriangleAlert
+    : running
+      ? LoaderCircle
+      : (TRACE_ICONS[step.tool] ?? Route);
+
+  return (
+    <li
+      title={step.description}
+      // Each trace follows the one above it, so opening a stage reads as the
+      // calls playing back in order. Capped, so a long stage is not slow.
+      style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
+      className="flex items-center gap-2 text-sm leading-5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:fill-mode-both motion-safe:duration-300"
+    >
+      <Icon
         aria-hidden
         className={cn(
-          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full",
-          isRunning &&
-            "border-[1.5px] border-muted-foreground/25 border-t-agent motion-safe:animate-spin",
-          step.status === "done" && "bg-primary text-primary-foreground",
+          "size-4 shrink-0",
+          failed
+            ? "text-destructive"
+            : running
+              ? "text-agent"
+              : "text-muted-foreground",
+          running && "motion-safe:animate-spin",
+        )}
+      />
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          failed ? "text-destructive" : "text-foreground/80",
         )}
       >
-        {step.status === "done" && (
-          <Check className="size-2.5" strokeWidth={3.5} />
-        )}
-        {isError && <TriangleAlert className="size-4 text-destructive" />}
+        {running ? step.runningTitle : step.doneTitle}
+        <span className="sr-only">
+          {running ? " (running)" : failed ? " (failed)" : ""}
+          {step.description ? `: ${step.description}` : ""}
+        </span>
       </span>
-
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn(
-            "truncate text-sm leading-5 font-normal",
-            isRunning
-              ? "text-foreground"
-              : isError
-                ? "text-destructive"
-                : "text-foreground/90",
-          )}
-        >
-          {title}
-          <span className="sr-only"> ({stateLabel})</span>
-        </p>
-        {step.description && (
-          <p className="truncate text-xs leading-4 text-muted-foreground">
-            {step.description}
-          </p>
-        )}
-      </div>
     </li>
   );
 }

@@ -36,6 +36,7 @@ right context.
 | `offer_compensation` | **gated** | Refunds, discounts, goodwill |
 | `send_access_code` | **gated** | Anything security-sensitive |
 | `escalate_to_human` | auto | Hand the conversation over |
+| `update_progress` | auto | Name the case's current stage for the dashboard ([ADR 0011](decisions/0011-case-stages-named-in-the-agents-own-turn.md)) |
 
 `auto` tools run immediately. `gated` tools produce an **ApprovalRequest** and
 the agent tells the tenant it is checking with the team — it does not claim the
