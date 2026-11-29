@@ -608,6 +608,11 @@ const checkAvailabilityTool: ToolDefinition = {
     if (!fromDate || !toDate) {
       return result({ error: "fromDate and toDate are required (YYYY-MM-DD)." });
     }
+    if (!context.unitId) {
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    }
     const guests = asNumber(args.guests);
     const pets = asNumber(args.pets);
     const includeAlternatives =
@@ -632,7 +637,7 @@ const checkAvailabilityTool: ToolDefinition = {
 const searchOpsEmailsTool: ToolDefinition = {
   name: "search_ops_emails",
   description:
-    "Search Arbio's shared ops mailbox for building management notices, vendor quotes, or owner emails (e.g. planned heating maintenance, door code changes, noise complaints, or boiler replacement quotes). Important operational facts often arrive by email before they reach the PMS. Email addresses and access codes are redacted automatically.",
+    "Notices from the building management about the guest's own house, e.g. heating maintenance, a water shut-off or a door code that is about to change. They often arrive by email before they reach any other system, so check here when something affects more than one flat. Access codes are removed: you can say that a code changes, and ask for it with request_access_code.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -640,7 +645,7 @@ const searchOpsEmailsTool: ToolDefinition = {
       query: {
         type: "string",
         description:
-          "Optional keywords, e.g. 'Heizung', 'Türcode', 'Lärmbeschwerde', or street/building name. Omit to check notices matching the guest's apartment and building.",
+          "Optional keywords, e.g. 'Heizung' or 'Türcode'. Omit for every notice about the guest's house.",
       },
     },
   },
@@ -649,18 +654,25 @@ const searchOpsEmailsTool: ToolDefinition = {
     const out = outputRecord(outcome);
     const hits = Array.isArray(out?.emails) ? out.emails : undefined;
     let description = query ? `"${query}"` : undefined;
-    if (hits) {
+    if (typeof out?.error === "string") {
+      description = out.error;
+    } else if (hits) {
       const count =
-        hits.length > 0 ? plural(hits.length, "email") : "no matching emails";
+        hits.length > 0 ? plural(hits.length, "notice") : "no notices";
       description = query ? `"${query}" · ${count}` : count;
     }
     return {
-      runningTitle: "Checking ops mailbox",
-      doneTitle: "Checked ops mailbox",
+      runningTitle: "Checking building notices",
+      doneTitle: "Checked building notices",
       description,
     };
   },
   execute(args, context) {
+    if (!context.unitId) {
+      return result({
+        error: "No apartment known yet. Call find_booking first.",
+      });
+    }
     const query = asString(args.query);
     const matches = searchOpsEmails(query || undefined, {
       unitId: context.unitId,
@@ -671,7 +683,7 @@ const searchOpsEmailsTool: ToolDefinition = {
         ? { emails: matches }
         : {
             emails: [],
-            note: "No matching emails in the ops mailbox.",
+            note: "No notice about this house.",
           },
     );
   },

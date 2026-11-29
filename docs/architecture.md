@@ -52,7 +52,7 @@ See [`whatsapp-integration.md`](whatsapp-integration.md).
 Given a conversation, the agent decides what to say and which tools to call.
 Tools are the only way it touches the world: looking up a booking, loading an
 Arbio playbook, checking apartment/building inheritance, searching `aiEligible`
-knowledge, reading redacted ops emails, checking apartment availability,
+knowledge, reading building notices from the ops mailbox, checking apartment availability,
 searching the web via Tavily, raising a job, or proposing a gated action.
 Every tool declares whether it is **auto** or **approval** (gated).
 

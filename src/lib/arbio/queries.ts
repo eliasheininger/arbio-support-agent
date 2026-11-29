@@ -19,7 +19,6 @@ import {
   type AccessCode,
   type CheckInStep,
   type Job,
-  type OpsEmail,
   type ParkingInfo,
   type Person,
   type Property,
@@ -1005,123 +1004,73 @@ export function checkAvailability(options: {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Ops mailbox (building management, vendors, owners)                         */
+/* Ops mailbox: house notices only                                            */
 /* -------------------------------------------------------------------------- */
 
 export interface OpsEmailView {
-  id: string;
   receivedAt?: string;
-  fromName?: string;
   subject?: string;
-  /** Redacted body: email addresses and door/access codes are stripped. */
+  /** Codes, passwords, email addresses and phone numbers removed. */
   body?: string;
-  attachments?: string[];
-  read?: boolean;
 }
+
+/** What a house notice is about. */
+const NOTICE =
+  /wartung|heizung|wasser|strom|\bgas\b|aufzug|\blift\b|t(?:ü|ue)r|\bcode\b|bauarbeiten|rauchmelder|abschalt|sperrung|ausfall|maintenance|heating|water|power|elevator|\bdoor|outage/i;
+
+/** Arbio's own business, whatever else the mail mentions. */
+const INTERNAL =
+  /angebot|rechnung|invoice|quote|\boffer|provision|commission|beschwerde|complaint|polizei|police|stellungnahme|abmahnung|k(?:ü|ue)ndigung|vertrag|contract|erstattung|refund|bewertung|review|€|\beur\b/i;
+
+/** About one flat rather than the house. */
+const ONE_FLAT =
+  /\b(?:top|wohnung|whg|apartment|apt|flat)\.?\s*(?:nr\.?\s*)?\d|\b\d\.\s?(?:og|stock)\b/i;
+
+const plainStreet = (text: string) =>
+  text.toLowerCase().replace(/stra(?:ß|ss)e|str\./g, "str");
 
 /**
- * Removes secrets that occasionally arrive in ops mail (such as building door
- * codes or raw staff/vendor email addresses) before the text enters LLM
- * context. The agent still sees *that* a code changed, never the code itself.
- */
-function redactEmailText(text: string | undefined): string | undefined {
-  if (!text) return undefined;
-  return text
-    .replace(
-      /(\b(?:code|türcode|pin|passwort|password)\b\s*[:=]?\s*)([0-9A-Za-z*#-]{4,})/gi,
-      "$1[REDACTED — requires request_access_code approval]",
-    )
-    .replace(/\b\d{4,8}[#*]\b/g, "[REDACTED — requires request_access_code approval]")
-    .replace(
-      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
-      "[redacted-email]",
-    );
-}
-
-function toOpsEmailView(email: OpsEmail): OpsEmailView {
-  return {
-    id: email.id,
-    receivedAt: email.receivedAt,
-    fromName: email.from?.name,
-    subject: redactEmailText(email.subject),
-    body: redactEmailText(email.body),
-    attachments: email.attachments,
-    read: email.read,
-  };
-}
-
-function unitSearchKeywords(unitId: string): string[] {
-  const unit = units().find((u) => u.resourceId === unitId);
-  if (!unit) return [];
-  const ancestors = ancestorsForUnit(unit);
-  const raw = [
-    unit.profile?.name,
-    ...ancestors.map((a) => a.profile?.name),
-    ...ancestors.map((a) => a.profile?.address?.street),
-    ...ancestors.map((a) => a.city),
-  ]
-    .filter((v): v is string => Boolean(v))
-    .join(" ")
-    .toLowerCase();
-
-  return [
-    ...new Set(
-      raw
-        .split(/[^\p{L}\p{N}]+/u)
-        .filter((token) => token.length > 3 && token !== "berlin" && token !== "wien"),
-    ),
-  ];
-}
-
-/**
- * Searches the shared ops mailbox (`emails.json`) for building notices,
- * vendor quotes, or owner messages relevant to a query and/or the guest's
- * apartment/building.
+ * Notices in the ops mailbox about the house a guest is staying in.
+ *
+ * The mailbox is Arbio's: owners, quotes, invoices, complaints about other
+ * guests. The tool that reads it runs without asking anyone, for whoever is
+ * writing, so this is an allow-list. A mail comes through when it names the
+ * guest's own street, reads like a house notice, and is neither Arbio's
+ * business nor about one flat. Anything unclear stays with the operators.
  */
 export function searchOpsEmails(
   query?: string,
   options: { unitId?: string; limit?: number } = {},
 ): OpsEmailView[] {
-  const limit = options.limit ?? 5;
-  const queryTerms = (query ?? "")
+  const unit = units().find((u) => u.resourceId === options.unitId);
+  if (!unit) return [];
+  const street = ancestorsForUnit(unit)
+    .map((ancestor) => ancestor.profile?.address?.street)
+    .find(Boolean);
+  if (!street) return [];
+
+  const terms = (query ?? "")
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((term) => term.length > 2);
-  const unitTerms = options.unitId ? unitSearchKeywords(options.unitId) : [];
 
-  const all = emails();
-  if (queryTerms.length === 0 && unitTerms.length === 0) {
-    return all
-      .slice()
-      .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))
-      .slice(0, limit)
-      .map(toOpsEmailView);
-  }
-
-  return all
-    .map((email) => {
-      const haystack = [email.from?.name, email.subject, email.body]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      const queryHits = queryTerms.reduce(
-        (sum, term) => sum + (haystack.includes(term) ? 2 : 0),
-        0,
+  return emails()
+    .filter((email) => {
+      const text = `${email.subject ?? ""}\n${email.body ?? ""}`;
+      const lower = text.toLowerCase();
+      return (
+        plainStreet(text).includes(plainStreet(street)) &&
+        NOTICE.test(text) &&
+        !INTERNAL.test(text) &&
+        !ONE_FLAT.test(text) &&
+        (terms.length === 0 || terms.some((term) => lower.includes(term)))
       );
-      const unitHits = unitTerms.reduce(
-        (sum, term) => sum + (haystack.includes(term) ? 1 : 0),
-        0,
-      );
-      // If a query was given, require at least one query hit or strong unit match.
-      const score = queryTerms.length > 0 ? (queryHits > 0 ? queryHits + unitHits : 0) : unitHits;
-      return { email, score };
     })
-    .filter(({ score }) => score > 0)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        (b.email.receivedAt ?? "").localeCompare(a.email.receivedAt ?? ""),
-    )
-    .slice(0, limit)
-    .map(({ email }) => toOpsEmailView(email));
+    .sort((a, b) => (b.receivedAt ?? "").localeCompare(a.receivedAt ?? ""))
+    .slice(0, options.limit ?? 5)
+    .map((email) => ({
+      receivedAt: email.receivedAt,
+      subject: email.subject && redactText(email.subject, { contacts: true }),
+      body: email.body && redactText(email.body, { contacts: true }),
+    }));
 }
