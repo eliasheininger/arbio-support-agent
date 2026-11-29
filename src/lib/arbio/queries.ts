@@ -780,7 +780,44 @@ const INACTIVE_RESERVATION_STATES = new Set([
   "no_show",
 ]);
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** A date that exists, not just one that is spelled like a date. */
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+const DEFECT =
+  /mou?ld|schimmel|\bleak|bed ?bugs?|wanzen|defe[ck]t|out of order|technician needed/i;
+
+/**
+ * Whether something on file speaks against putting a guest in this flat.
+ *
+ * Only a yes or no. What it is belongs to another guest's flat, so it goes to
+ * the person deciding and not into this conversation.
+ */
+function hasKnownDefect(unit: Unit): boolean {
+  const notes = (unit.operationalInfo as { notes?: string } | null)?.notes;
+  return (
+    DEFECT.test(notes ?? "") ||
+    (unit.equipmentAndAmenities ?? []).some(
+      (item) =>
+        !item.suppressed &&
+        ["out_of_order", "maintenance", "to_be_replaced"].includes(
+          item.status ?? "",
+        ),
+    ) ||
+    jobs().some(
+      (job) =>
+        job.unitResourceId === unit.resourceId &&
+        job.department === "maintenance" &&
+        job.status?.toLowerCase() !== "finished",
+    )
+  );
+}
 
 export interface AvailabilityCandidate {
   unitId: string;
@@ -793,6 +830,8 @@ export interface AvailabilityCandidate {
   locationInBuilding?: string;
   city?: string;
   relation: "same_building" | "same_property" | "same_city" | "other_city";
+  /** A repair or defect is on file: not to be offered before it is checked. */
+  needsCheck?: true;
 }
 
 export interface AvailabilityResult {
@@ -863,11 +902,14 @@ export function checkAvailability(options: {
   includeAlternatives?: boolean;
 }): { ok: true; data: AvailabilityResult } | { ok: false; error: string } {
   const { fromDate, toDate, currentUnitId, currentReservationId } = options;
-  if (!ISO_DATE.test(fromDate) || !ISO_DATE.test(toDate)) {
+  if (!isCalendarDate(fromDate) || !isCalendarDate(toDate)) {
     return {
       ok: false,
-      error: "fromDate and toDate must use YYYY-MM-DD format.",
+      error: "fromDate and toDate must be real dates in YYYY-MM-DD format.",
     };
+  }
+  if (toDate <= snapshotNow().toISOString().slice(0, 10)) {
+    return { ok: false, error: "Those dates are in the past." };
   }
   if (fromDate >= toDate) {
     return { ok: false, error: "toDate must be after fromDate." };
@@ -973,9 +1015,12 @@ export function checkAvailability(options: {
           locationInBuilding: unit.profile?.locationInBuilding,
           city: cand.cityName,
           relation,
+          ...(hasKnownDefect(unit) ? { needsCheck: true as const } : {}),
         };
       })
       .sort((a, b) => {
+        const byCheck = Number(a.needsCheck ?? 0) - Number(b.needsCheck ?? 0);
+        if (byCheck !== 0) return byCheck;
         const byRelation = relationRank[a.relation] - relationRank[b.relation];
         if (byRelation !== 0) return byRelation;
         const aSameType =

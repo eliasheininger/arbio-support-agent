@@ -542,7 +542,7 @@ const findTeam: ToolDefinition = {
 const checkAvailabilityTool: ToolDefinition = {
   name: "check_availability",
   description:
-    "Check whether the guest's current apartment is free for a date range (for stay extensions) and list available replacement apartments in the same building, property, or city (for apartment moves, ordered per HOW_WE_WORK.md §10). Call this before proposing change_booking (extend_stay) or offer_move so the operator gets concrete, verified options. Finding a free flat is research only — never promise a specific apartment to the guest before a human approves.",
+    "Check whether the guest's current apartment is free for a date range (for stay extensions) and list available replacement apartments in the same building, property, or city (for apartment moves, ordered per HOW_WE_WORK.md §10). Call this before proposing change_booking (extend_stay) or offer_move so the operator gets concrete, verified options. A flat marked needsCheck has a repair or defect on file: say so in the proposal and prefer another. Finding a free flat is research only — never promise a specific apartment to the guest before a human approves.",
   gate: "auto",
   parameters: {
     type: "object",
