@@ -148,6 +148,7 @@ describe("READING_TOOLS against the registry", () => {
     // auto tool fails here until someone says whether it is a read.
     const actingAuto = new Set([
       "raise_job",
+      "withdraw_request",
       "escalate_to_human",
       "close_case",
       PROGRESS_TOOL,

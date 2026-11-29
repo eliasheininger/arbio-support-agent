@@ -102,6 +102,8 @@ export interface ApprovalProposal {
   channel?: "phone" | "email";
   /** The table on the card. Cost, timing, who, where. */
   facts: { label: string; value: string }[];
+  /** The guest cannot wait for the queue: shown as urgent to the operator. */
+  urgent?: boolean;
 }
 
 export type ToolOutcome =

@@ -91,6 +91,8 @@ export interface ApprovalRequest {
   /** Set when reaching the party is a choice, because it decides who acts. */
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  /** The guest cannot wait for the queue — locked out now, a leak spreading. */
+  urgent?: boolean;
   status: "pending" | "approved" | "declined";
 }
 
@@ -218,6 +220,12 @@ export interface CloseSuggestion {
   reason: string;
   /** ISO 8601. */
   at: string;
+  /**
+   * Who is asking. `agent`: it thinks the guest is satisfied. `returning`: the
+   * guest wrote again after a long silence, and only a person can say whether
+   * the earlier case is over or still going.
+   */
+  kind?: "agent" | "returning";
 }
 
 /** The context an operator needs without leaving the screen. */

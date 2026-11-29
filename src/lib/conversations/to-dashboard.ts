@@ -239,6 +239,7 @@ function toApproval(
     party: pending.party,
     channel: pending.channel,
     facts: pending.facts,
+    urgent: pending.urgent,
     status: "pending",
   };
 }

@@ -13,6 +13,14 @@
    another flat. A move must be offered. If the guest says no, they get a
    full refund.
 
+## Urgency
+
+A guest shut out right now — standing outside, at night, with children, in
+the cold — cannot wait in a queue. Mark the access request urgent
+(`request_access_code` with `urgent: true`), and in the same message tell
+them what they can do meanwhile: the backup key from the check-in guide if
+there is one, and somewhere warm and open nearby.
+
 ## What often goes wrong
 
 - Some flats have no backup at all, so a move is the only way out.

@@ -38,6 +38,7 @@ export function CloseCard({
   onHandBack,
   onDismiss,
 }: CloseCardProps) {
+  const returning = suggestion.kind === "returning";
   return (
     <Card
       className={cn(
@@ -51,7 +52,9 @@ export function CloseCard({
           Needs your decision
         </ActorTag>
         <CardTitle className="text-base leading-6 font-medium">
-          Is this conversation done?
+          {returning
+            ? "The guest is back — is the earlier case finished?"
+            : "Is this conversation done?"}
         </CardTitle>
         <CardDescription className="text-sm text-foreground">
           {suggestion.reason || "The agent thinks this one is finished."}
@@ -63,18 +66,21 @@ export function CloseCard({
             does beyond closing — it also gives the guest back to the agent,
             which is not something to discover afterwards. */}
         <p className="text-sm text-muted-foreground">
-          You are answering this conversation, so the agent cannot close it.
-          Closing moves the ticket to Closed and puts the agent back on it.
+          {returning
+            ? "Close it if nothing more is needed. Keep it open if this is still the same case, or a new one to work on. The agent answers the guest either way."
+            : "You are answering this conversation, so the agent cannot close it. Closing moves the ticket to Closed and puts the agent back on it."}
         </p>
       </CardContent>
 
       <CardFooter className="justify-end gap-2 pb-(--card-spacing)">
-        <Button variant="ghost" onClick={onDismiss}>
-          Not yet
+        <Button variant={returning ? "outline" : "ghost"} onClick={onDismiss}>
+          {returning ? "Keep open" : "Not yet"}
         </Button>
-        <Button variant="outline" onClick={onHandBack}>
-          Hand back to agent
-        </Button>
+        {!returning && (
+          <Button variant="outline" onClick={onHandBack}>
+            Hand back to agent
+          </Button>
+        )}
         <Button onClick={onClose}>Close ticket</Button>
       </CardFooter>
     </Card>

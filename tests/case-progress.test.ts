@@ -48,6 +48,49 @@ describe("case stages", () => {
     assert.equal(openOnes(id).length, 1, "never more than one open stage");
   });
 
+  it("treats a re-wording that only adds or drops articles or punctuation as the same stage", () => {
+    const id = randomUUID();
+    const first = advancePhase(id, "Investigating heating issue");
+    assert.ok(first.ok && first.changed);
+
+    // The first is the pair from a live run: the agent named the stage it
+    // was already at a second time, with "the".
+    for (const again of [
+      "Investigating the heating issue",
+      "Investigating a heating issue.",
+      "Investigating heating-issue",
+      "investigating: the heating issue!",
+    ]) {
+      const result = advancePhase(id, again);
+      assert.ok(result.ok && !result.changed, `"${again}" is the stage already open`);
+    }
+
+    const phases = getAgentState(id).phases;
+    assert.equal(phases.length, 1, "no second row for the same step");
+    assert.equal(phases[0].title, "Investigating heating issue", "the first wording is kept");
+  });
+
+  it("keeps stages apart that differ by a real word", () => {
+    for (const [first, second] of [
+      ["Waiting for the engineer", "Waiting for the guest"],
+      ["Investigating the leak", "Investigating the boiler"],
+      ["Arranging a plumber", "Arranging a locksmith"],
+    ]) {
+      const id = randomUUID();
+      advancePhase(id, first);
+      const next = advancePhase(id, second);
+      assert.ok(next.ok && next.changed, `"${second}" is not "${first}"`);
+      assert.equal(next.previous?.title, first);
+    }
+
+    // A name with no words left once articles and punctuation go has nothing
+    // to match on, so it is only ever the same as itself.
+    const id = randomUUID();
+    advancePhase(id, "The");
+    const other = advancePhase(id, "A");
+    assert.ok(other.ok && other.changed);
+  });
+
   it("will not let the agent name the end of the case", () => {
     const id = randomUUID();
     for (const title of ["Closed", "Closing the ticket", "Case resolved"]) {
