@@ -61,7 +61,7 @@ Two halves, one system:
 | --- | --- |
 | Framework | [Next.js 16](https://nextjs.org) (App Router, React 19) |
 | Language & Styling | TypeScript, [Tailwind CSS v4](https://tailwindcss.com), shadcn/ui |
-| LLM & Vision | **Google Gemini** (`@google/genai`, `gemini-3.8-flash` default) |
+| LLM & Vision | **Google Gemini** (`@google/genai`, `gemini-4-neon` default) |
 | Voice Transcription | **Gradium** ASR (`audio/ogg`, `audio/opus`, `audio/wav` with session queue) |
 | Live Web Search | **Tavily** Search API (appliance error codes, ISP outages, nearby places) |
 | WhatsApp Transport | **Meta Cloud API**, **Vonage Messages API**, or local mock + `/simulator` |
