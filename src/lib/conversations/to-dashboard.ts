@@ -253,6 +253,7 @@ function toActiveActions(agent: AgentState | undefined): ActiveAction[] {
     label: action.label,
     outcomeLabel: action.outcomeLabel,
     detail: action.detail,
+    party: action.party,
     update: action.update,
     startedAt: toLocalIso(action.startedAt),
     completedAt: action.completedAt
