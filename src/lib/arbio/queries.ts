@@ -34,6 +34,7 @@ import {
   snapshotNow,
   units,
 } from "./data";
+import { redactDeep, redactText } from "./redact";
 
 /* -------------------------------------------------------------------------- */
 /* Reservations                                                               */
@@ -272,7 +273,7 @@ export function getUnit(
     ancestors.find((ancestor) => ancestor.accessInfo?.parking != null)
       ?.accessInfo?.parking;
 
-  return {
+  return redactDeep<UnitView>({
     unitId: unit.resourceId,
     name: unit.profile?.name,
     description: unit.profile?.description,
@@ -311,7 +312,7 @@ export function getUnit(
       })),
       note: step.additionalInfo ?? null,
     })),
-  };
+  });
 }
 
 export interface PropertyView {
@@ -333,14 +334,14 @@ export function getPropertyForUnit(unitId: string): PropertyView | undefined {
   );
   if (!node) return undefined;
 
-  return {
+  return redactDeep<PropertyView>({
     propertyId: node.resourceId,
     city: node.city,
     country: node.country,
     nearby: node.nearby,
     houseRules: node.houseRules,
     operationalInfo: node.operationalInfo,
-  };
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -469,6 +470,11 @@ export function searchKnowledge(
         entry.latestRevision?.tags?.includes("parking") && !mayPark
           ? withoutGarageAccess(entry.latestRevision?.bodyMarkdown)
           : entry.latestRevision?.bodyMarkdown,
+    }))
+    .map((hit) => ({
+      ...hit,
+      title: hit.title && redactText(hit.title),
+      body: hit.body && redactText(hit.body),
     }));
 }
 
@@ -491,14 +497,14 @@ export interface JobView {
 function toJobView(job: Job): JobView {
   return {
     jobId: job.jobId,
-    name: job.name,
+    name: job.name && redactText(job.name, { contacts: true }),
     department: job.department,
     status: job.statusName ?? job.status,
     scheduledDate: job.scheduledDate,
     scheduledTime: job.scheduledTime,
     finishedAt: job.finishedAt,
     assignees: job.assignees,
-    notes: job.notes,
+    notes: job.notes && redactText(job.notes, { contacts: true }),
   };
 }
 
