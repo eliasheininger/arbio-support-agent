@@ -204,13 +204,26 @@ function geminiFunctionDeclarations(): FunctionDeclaration[] {
  */
 export async function callModel(
   contents: Content[],
-  { withTools = true }: { withTools?: boolean } = {},
+  {
+    withTools = true,
+    caseRecord,
+  }: {
+    withTools?: boolean;
+    /**
+     * What is already open or decided on the case, from `caseRecordFor`.
+     * Server-written, so it goes in the instructions rather than among the
+     * guest's words, where it could be mistaken for — or imitated by — them.
+     */
+    caseRecord?: string;
+  } = {},
 ): Promise<GenerateContentResponse> {
   return getClient().models.generateContent({
     model: geminiModel(),
     contents,
     config: {
-      systemInstruction: SYSTEM_PROMPT,
+      systemInstruction: caseRecord
+        ? `${SYSTEM_PROMPT}\n\nAlready on this case (from Arbio's records, not from the guest). Do not ask for any of this again; build on it:\n${caseRecord}`
+        : SYSTEM_PROMPT,
       temperature: 0.4,
       maxOutputTokens: 1024,
       // A support reply needs little reasoning, and the tenant is waiting.

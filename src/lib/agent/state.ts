@@ -19,7 +19,12 @@ import { randomUUID } from "node:crypto";
 
 import { deleteCaseState, loadAllCaseState, saveCaseState } from "./state-store";
 
-export type ApprovalStatus = "pending" | "approved" | "declined";
+/**
+ * `withdrawn`: the agent took the request back before anyone decided, because
+ * the guest no longer needs it. Nothing had gone out, so nothing has to be
+ * undone.
+ */
+export type ApprovalStatus = "pending" | "approved" | "declined" | "withdrawn";
 
 export interface ApprovalFact {
   label: string;
@@ -37,9 +42,17 @@ export interface StoredApproval {
   party?: { name: string; detail?: string; contact?: string };
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  /**
+   * Cannot wait for the queue: a guest locked out right now, a leak spreading.
+   * Shown on the card and in the attention reason, so it is not read as
+   * routine.
+   */
+  urgent?: boolean;
   status: ApprovalStatus;
   createdAt: string;
   decidedAt?: string;
+  /** Why the agent withdrew it, in its own words. */
+  withdrawnReason?: string;
 }
 
 export type ActionStatus = "in_progress" | "done" | "failed";
@@ -107,6 +120,8 @@ export interface StoredAction {
   id: string;
   conversationId: string;
   action: string;
+  /** The approval's subject — "plumber", "door code" — to match a repeat ask. */
+  subject?: string;
   executor: ActionExecutor;
   channel?: "phone" | "email";
   /** The number to ring, or the address written to. */
@@ -451,16 +466,26 @@ export function createApproval(input: {
   party?: { name: string; detail?: string; contact?: string };
   channel?: "phone" | "email";
   facts: ApprovalFact[];
+  urgent?: boolean;
 }): StoredApproval {
   const state = stateFor(input.conversationId);
 
   // One pending approval per action at a time. A guest who writes three times
-  // about the same leak should not produce three identical plumber cards.
+  // about the same leak should not produce three identical plumber cards. The
+  // run loop already turns a repeat into a note for the model (see
+  // `findOpenRequest`); this is the backstop.
   const duplicate = state.approvals.find(
     (approval) =>
       approval.status === "pending" && approval.action === input.action,
   );
-  if (duplicate) return duplicate;
+  if (duplicate) {
+    if (input.urgent && !duplicate.urgent) {
+      duplicate.urgent = true;
+      state.attentionReason = `Urgent: ${duplicate.title}`;
+      touch(input.conversationId);
+    }
+    return duplicate;
+  }
 
   const approval: StoredApproval = {
     ...input,
@@ -470,9 +495,118 @@ export function createApproval(input: {
   };
   state.approvals.push(approval);
   state.needsAttention = true;
-  state.attentionReason = input.title;
+  state.attentionReason = input.urgent ? `Urgent: ${input.title}` : input.title;
   touch(input.conversationId);
   return approval;
+}
+
+function sameSubject(a: string | undefined, b: string | undefined): boolean {
+  // An action stored before subjects were kept has none: treat it as the same
+  // request, because asking a person twice is the worse mistake.
+  if (!a || !b) return true;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/**
+ * A request like this one that is already open on the case.
+ *
+ * Either still waiting for a person to decide, or approved and being carried
+ * out. The model does not see its own earlier turns' tool calls, so without
+ * this it asks again — and once a request has been approved the pending-only
+ * check in `createApproval` lets the repeat through, which is how one dirty
+ * flat produced two calls to the same cleaner.
+ */
+export function findOpenRequest(
+  conversationId: string,
+  action: string,
+  subject?: string,
+):
+  | { kind: "pending"; approval: StoredApproval }
+  | { kind: "in_progress"; action: StoredAction }
+  | undefined {
+  const state = stateFor(conversationId);
+  const approval = state.approvals.find(
+    (candidate) =>
+      candidate.status === "pending" &&
+      candidate.action === action &&
+      sameSubject(candidate.subject, subject),
+  );
+  if (approval) return { kind: "pending", approval };
+  const running = state.actions.find(
+    (candidate) =>
+      candidate.status === "in_progress" &&
+      candidate.action === action &&
+      sameSubject(candidate.subject, subject),
+  );
+  if (running) return { kind: "in_progress", action: running };
+  return undefined;
+}
+
+/**
+ * Take a request back before anyone has decided on it.
+ *
+ * For a guest who says the problem went away. Nothing was sent anywhere while
+ * the request waited, so withdrawing it is safe and needs nobody; it only
+ * clears the card. Returns undefined when there is nothing pending to take
+ * back.
+ */
+export function withdrawApproval(
+  conversationId: string,
+  approvalId: string,
+  reason: string,
+): StoredApproval | undefined {
+  const state = stateFor(conversationId);
+  const approval = state.approvals.find(
+    (candidate) => candidate.id === approvalId,
+  );
+  if (!approval || approval.status !== "pending") return undefined;
+  approval.status = "withdrawn";
+  approval.decidedAt = new Date().toISOString();
+  approval.withdrawnReason = reason;
+  recomputeAttention(state);
+  touch(conversationId);
+  return approval;
+}
+
+/**
+ * What is already open or decided on this case, for the agent to read.
+ *
+ * The model sees the messages but not its own earlier tool calls, so it
+ * cannot otherwise tell that it already asked for a plumber, that the
+ * request was approved, or that a person is on it. Plain lines, newest
+ * last, with the ids `withdraw_request` takes.
+ */
+export function caseRecordFor(conversationId: string): string | undefined {
+  const state = stateFor(conversationId);
+  const lines: string[] = [];
+  for (const approval of state.approvals) {
+    const status =
+      approval.status === "pending"
+        ? "waiting for a person to decide"
+        : approval.status === "approved"
+          ? "approved"
+          : approval.status === "declined"
+            ? "declined by a person"
+            : "withdrawn";
+    lines.push(
+      `- Request ${approval.id}: ${approval.action} (${approval.subject}) — ${status}${approval.urgent ? ", urgent" : ""}`,
+    );
+  }
+  for (const action of state.actions) {
+    const status =
+      action.status === "in_progress"
+        ? action.executor === "human"
+          ? "a person is doing this now"
+          : "under way"
+        : action.status === "done"
+          ? `done${action.update ? `: ${action.update}` : ""}`
+          : `failed${action.update ? `: ${action.update}` : ""}`;
+    lines.push(`- Action ${action.id}: ${action.label} — ${status}`);
+  }
+  if (state.handover && !state.handover.acknowledgedAt) {
+    lines.push(`- Handed to a person (${state.handover.urgency}), not yet picked up`);
+  }
+  return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 export function findApproval(id: string): StoredApproval | undefined {
@@ -516,6 +650,7 @@ export function decideApproval(
     id: randomUUID(),
     conversationId: approval.conversationId,
     action: approval.action,
+    subject: approval.subject,
     executor,
     channel: approval.channel,
     contact: approval.party?.contact,
