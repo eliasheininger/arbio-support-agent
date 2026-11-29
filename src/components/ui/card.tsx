@@ -83,7 +83,11 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-footer"
       className={cn(
-        "flex items-center rounded-b-xl border-t bg-muted/50 p-(--card-spacing)",
+        // No tinted band and no rule above the buttons: the actions belong to
+        // the card, and a card that ends in a grey strip reads as two things
+        // stacked. The card's own gap sets the distance from the content, so
+        // the footer only owns the padding at the edges.
+        "flex items-center rounded-b-xl px-(--card-spacing) pb-(--card-spacing)",
         className
       )}
       {...props}
