@@ -21,7 +21,12 @@ import {
 
 export type AccessRelease =
   | { kind: "send"; text: string; update: string }
-  | { kind: "person"; reason: string };
+  | {
+      kind: "person";
+      reason: string;
+      /** Set when it is not settled that they may have it at all. */
+      unverified?: true;
+    };
 
 /** A code as people write it: four to eight digits, sometimes closed by # or *. */
 const CODE = /\b\d{4,8}\b[#*]?/;
@@ -170,6 +175,7 @@ export function resolveAccessRelease(
   if (!reservation) {
     return {
       kind: "person",
+      unverified: true,
       reason:
         "No booking matches this number — confirm who this is before sending anything.",
     };
@@ -179,6 +185,7 @@ export function resolveAccessRelease(
   if (reservation.stayStatus === "past") {
     return {
       kind: "person",
+      unverified: true,
       reason: `Their last stay here ended on ${reservation.departureDate}. Nothing was sent.`,
     };
   }
