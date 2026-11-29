@@ -481,6 +481,12 @@ function labelFor(
         };
       case "contact_owner":
         return { running: "Call the owner", done: "Called the owner", guest };
+      case "request_access_code":
+        return {
+          running: `Send the ${subject}`,
+          done: `Sent the ${subject}`,
+          guest,
+        };
       default:
         return {
           running: `Handle the ${subject}`,
@@ -580,6 +586,31 @@ export function takeOverAction(id: string): StoredAction | undefined {
     return action;
   }
   return undefined;
+}
+
+/**
+ * An approved action turned out to need a person after all.
+ *
+ * Not the same as failing. A failed action is settled, and settled work drops
+ * out of "Need Attention" — which is how a guest at a locked door, with an
+ * approval granted and no code on file, ended up owed nothing by anybody.
+ */
+export function handActionToPerson(
+  id: string,
+  subject: string,
+  reason: string,
+): StoredAction | undefined {
+  const action = takeOverAction(id);
+  if (!action || action.status !== "in_progress") return action;
+  const labels = labelFor(action.action, subject.toLowerCase(), "human");
+  action.label = labels.running;
+  action.outcomeLabel = labels.done;
+  action.update = reason;
+  const state = stateFor(action.conversationId);
+  state.needsAttention = true;
+  state.attentionReason = labels.running;
+  touch(action.conversationId);
+  return action;
 }
 
 /**
