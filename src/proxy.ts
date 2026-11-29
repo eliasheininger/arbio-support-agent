@@ -1,64 +1,40 @@
 /**
  * Operator authentication gate for the dashboard and its API routes.
  *
+ * Browsers get a login page and a session cookie. Scripts send
+ * `Authorization: Bearer <password>`. There is no Basic Auth: the browser's
+ * own credential dialog was the only thing standing in front of the
+ * dashboard, and it cannot be styled, cannot say which product it belongs to,
+ * and cannot be dismissed without closing the tab.
+ *
  * Inbound WhatsApp webhooks (/api/whatsapp/webhook and /api/whatsapp/vonage)
  * are excluded here because they authenticate requests with provider-specific
- * cryptographic signatures (Meta HMAC-SHA256 / Vonage HS256 JWT).
+ * cryptographic signatures (Meta HMAC-SHA256 / Vonage HS256 JWT). /login is
+ * excluded for the obvious reason.
  *
  * Configuration:
- *   DASHBOARD_PASSWORD  Required in production. Accepts HTTP Basic Auth
- *                       (for browsers) or `Authorization: Bearer <password>`
- *                       (for scripts / API clients).
- *   DASHBOARD_USERNAME  Optional Basic Auth username (default: "arbio").
+ *   DASHBOARD_PASSWORD  Required in production. The one password an operator
+ *                       types on /login, and the bearer token for scripts.
  *
  * In local development (NODE_ENV !== "production"), leaving DASHBOARD_PASSWORD
  * unset allows frictionless local access. In production, an unset password
  * fails closed with 503 so an unauthenticated dashboard cannot be exposed.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
-
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
-const AUTH_REALM = 'Basic realm="Arbio Dashboard", charset="UTF-8"';
+import {
+  SESSION_COOKIE,
+  dashboardPassword,
+  hasBearerPassword,
+  hasValidSession,
+} from "@/lib/auth/session";
 
-function safeEqual(a: string, b: string): boolean {
-  const left = createHash("sha256").update(a, "utf8").digest();
-  const right = createHash("sha256").update(b, "utf8").digest();
-  return timingSafeEqual(left, right);
-}
-
-function isAuthorized(
-  header: string | null,
-  expectedUser: string,
-  expectedPass: string,
-): boolean {
-  if (!header) return false;
-
-  const bearer = /^Bearer\s+(\S+)$/i.exec(header)?.[1];
-  if (bearer !== undefined) {
-    return safeEqual(bearer, expectedPass);
-  }
-
-  const basic = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header)?.[1];
-  if (basic !== undefined) {
-    const decoded = Buffer.from(basic, "base64").toString("utf8");
-    const sep = decoded.indexOf(":");
-    if (sep === -1) return false;
-    const user = decoded.slice(0, sep);
-    const pass = decoded.slice(sep + 1);
-    const userOk = safeEqual(user, expectedUser);
-    const passOk = safeEqual(pass, expectedPass);
-    return userOk && passOk;
-  }
-
-  return false;
-}
+const NO_STORE = { "cache-control": "no-store" };
 
 export function proxy(request: NextRequest): NextResponse {
-  const password = process.env.DASHBOARD_PASSWORD?.trim();
-  const username = process.env.DASHBOARD_USERNAME?.trim() || "arbio";
+  const password = dashboardPassword();
 
   if (!password) {
     if (process.env.NODE_ENV === "production") {
@@ -67,36 +43,41 @@ export function proxy(request: NextRequest): NextResponse {
           error:
             "Dashboard authentication is not configured. Set DASHBOARD_PASSWORD.",
         },
-        { status: 503, headers: { "cache-control": "no-store" } },
+        { status: 503, headers: NO_STORE },
       );
     }
     return NextResponse.next();
   }
 
-  if (isAuthorized(request.headers.get("authorization"), username, password)) {
-    return NextResponse.next();
-  }
+  const signedIn =
+    hasValidSession(request.cookies.get(SESSION_COOKIE)?.value, password) ||
+    hasBearerPassword(request.headers.get("authorization"), password);
+  if (signedIn) return NextResponse.next();
 
-  const headers = {
-    "www-authenticate": AUTH_REALM,
-    "cache-control": "no-store",
-  };
-
+  // An API client gets an answer it can read. Redirecting a fetch() to an
+  // HTML login page would surface as a JSON parse error somewhere else.
   if (request.nextUrl.pathname.startsWith("/api/")) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: NO_STORE },
+    );
   }
 
-  return new NextResponse("Unauthorized", { status: 401, headers });
+  const login = new URL("/login", request.url);
+  const { pathname, search } = request.nextUrl;
+  if (pathname !== "/") login.searchParams.set("next", `${pathname}${search}`);
+  return NextResponse.redirect(login, { headers: NO_STORE });
 }
 
 export const config = {
   matcher: [
     /*
      * Protect all pages and API routes except:
+     * - /login                (the way back in)
      * - /api/whatsapp/webhook (authenticated by Meta signature / verify token)
      * - /api/whatsapp/vonage  (authenticated by Vonage JWT / webhook token)
      * - Next.js static assets and favicon
      */
-    "/((?!api/whatsapp/webhook(?:/|$)|api/whatsapp/vonage(?:/|$)|_next/static|_next/image|favicon\\.ico$).*)",
+    "/((?!login(?:/|$)|api/whatsapp/webhook(?:/|$)|api/whatsapp/vonage(?:/|$)|_next/static|_next/image|favicon\\.ico$).*)",
   ],
 };
