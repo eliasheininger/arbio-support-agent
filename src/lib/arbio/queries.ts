@@ -68,6 +68,8 @@ export interface ReservationView {
   paymentState?: string;
   /** Relative to the dataset snapshot, not the wall clock. */
   stayStatus: "upcoming" | "in_progress" | "past" | "unknown";
+  /** The platform, or "direct". */
+  bookedVia?: string;
 }
 
 function stayStatus(reservation: Reservation): ReservationView["stayStatus"] {
@@ -94,6 +96,7 @@ function toReservationView(reservation: Reservation): ReservationView {
     lifecycleState: reservation.lifecycleState,
     paymentState: reservation.paymentState,
     stayStatus: stayStatus(reservation),
+    bookedVia: reservation.channelName,
   };
 }
 
@@ -340,21 +343,25 @@ export interface PropertyView {
   operationalInfo?: unknown;
 }
 
-/** Walks unit -> building -> property. The dataset nests city/property/building. */
+/** Walks unit -> building -> property -> city. The dataset nests city/property/building. */
 export function getPropertyForUnit(unitId: string): PropertyView | undefined {
   const unit = units().find((u) => u.resourceId === unitId);
   if (!unit) return undefined;
 
-  const node = ancestorsForUnit(unit).find(
-    (ancestor) => ancestor.layer === "property",
-  );
+  const ancestors = ancestorsForUnit(unit);
+  const node = ancestors.find((ancestor) => ancestor.layer === "property");
   if (!node) return undefined;
+
+  const city =
+    ancestors.find((a) => a.profile?.address?.city)?.profile?.address?.city ??
+    ancestors.find((a) => a.city)?.city;
+  const country = ancestors.find((a) => a.country)?.country;
 
   return redactDeep<PropertyView>({
     propertyId: node.resourceId,
-    address: addressOf([node]),
-    city: node.city,
-    country: node.country,
+    address: addressOf(ancestors),
+    city,
+    country,
     nearby: node.nearby,
     houseRules: node.houseRules,
     operationalInfo: node.operationalInfo,
@@ -702,8 +709,11 @@ export interface PersonView {
   id: string;
   type?: string;
   name?: string;
+  company?: string;
+  city?: string;
   description?: string;
   availability?: unknown;
+  languages?: string[];
   /**
    * Which channels exist (e.g. "phone", "email"), without the values.
    * Raw phone numbers and emails stay out of the LLM context so a tenant
@@ -712,13 +722,37 @@ export interface PersonView {
   contactChannels: string[];
 }
 
+export interface ResolvedPerson {
+  id: string;
+  name: string;
+  type?: string;
+  city?: string;
+  company?: string;
+  phone?: string;
+  email?: string;
+}
+
 interface RawContact {
   type?: string;
   value?: string;
 }
 
+const NON_DIRECTORY_TYPES = new Set(["Tool", "System"]);
+
+function rawContactsOf(person: Person): RawContact[] {
+  return (person.contacts ?? []) as RawContact[];
+}
+
+function isExternalVendor(person: Person): boolean {
+  if (person.type === "Technician") return true;
+  if (person.type === "Team") {
+    return rawContactsOf(person).some((c) => Boolean(c.type && c.value));
+  }
+  return false;
+}
+
 function toPersonView(person: Person): PersonView {
-  const contacts = (person.contacts ?? []) as RawContact[];
+  const contacts = rawContactsOf(person);
   const contactChannels = [
     ...new Set(
       contacts
@@ -726,48 +760,166 @@ function toPersonView(person: Person): PersonView {
         .map((contact) => contact.type as string),
     ),
   ];
+  const company =
+    typeof person.attributes?.company === "string"
+      ? person.attributes.company
+      : undefined;
+  const city =
+    typeof person.attributes?.city === "string"
+      ? person.attributes.city
+      : undefined;
+  const languages = Array.isArray(person.attributes?.languages)
+    ? person.attributes.languages.filter(
+        (lang): lang is string => typeof lang === "string",
+      )
+    : undefined;
   return {
     id: person._id,
     type: person.type,
     name: person.name,
+    company,
+    city,
     description: person.description,
     availability: person.attributes?.availability,
+    languages,
     contactChannels,
   };
 }
 
-function matchPeople(query: string, limit = 5): Person[] {
-  const needle = query.toLowerCase();
-  return people()
-    .filter((person) => person.status === "active")
-    .filter((person) =>
-      [person.name, person.description, person.type]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(needle),
-    )
-    .slice(0, limit);
+function activeDirectoryPeople(): Person[] {
+  return people().filter(
+    (person) =>
+      person.status === "active" &&
+      !NON_DIRECTORY_TYPES.has(person.type ?? ""),
+  );
 }
 
-/** Teams, cleaners, technicians and owners, by free text (redacted for the agent). */
-export function findPeople(query: string, limit = 5): PersonView[] {
-  return matchPeople(query, limit).map(toPersonView);
+/** All active external vendors and service partners (redacted for the agent). */
+export function listVendors(): PersonView[] {
+  return activeDirectoryPeople().filter(isExternalVendor).map(toPersonView);
 }
 
 /**
- * Direct contact value for a named team, vendor, or owner.
+ * Full active directory of vendors, teams, staff and owners (redacted for the
+ * agent), with external vendors listed first so the LLM can pick directly
+ * without brittle string matching.
+ */
+export function listPeople(): PersonView[] {
+  const active = activeDirectoryPeople();
+  return [
+    ...active.filter(isExternalVendor),
+    ...active.filter((person) => !isExternalVendor(person)),
+  ].map(toPersonView);
+}
+
+function matchPeople(query: string, limit?: number): Person[] {
+  const needle = query.trim().toLowerCase();
+  const active = activeDirectoryPeople();
+  const matched = !needle
+    ? active
+    : active.filter((person) =>
+        [
+          person.name,
+          person.description,
+          person.type,
+          typeof person.attributes?.city === "string"
+            ? person.attributes.city
+            : undefined,
+          typeof person.attributes?.company === "string"
+            ? person.attributes.company
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(needle),
+      );
+  return limit !== undefined ? matched.slice(0, limit) : matched;
+}
+
+/** Teams, cleaners, technicians and owners, optionally filtered (redacted for the agent). */
+export function findPeople(query = "", limit?: number): PersonView[] {
+  if (!query.trim()) {
+    const all = listPeople();
+    return limit !== undefined ? all.slice(0, limit) : all;
+  }
+  return matchPeople(query, limit).map(toPersonView);
+}
+
+function toResolvedPerson(person: Person): ResolvedPerson {
+  const contacts = rawContactsOf(person);
+  return {
+    id: person._id,
+    name: person.name ?? person._id,
+    type: person.type,
+    city:
+      typeof person.attributes?.city === "string"
+        ? person.attributes.city
+        : undefined,
+    company:
+      typeof person.attributes?.company === "string"
+        ? person.attributes.company
+        : undefined,
+    phone: contacts.find((contact) => contact.type === "phone")?.value,
+    email: contacts.find((contact) => contact.type === "email")?.value,
+  };
+}
+
+/**
+ * Server-only lookup of a selected vendor, team, employee, or owner by ID
+ * (preferred) or name/company.
+ */
+export function resolvePerson(ref: {
+  id?: string;
+  name?: string;
+}): ResolvedPerson | undefined {
+  const active = activeDirectoryPeople();
+
+  const id = ref.id?.trim();
+  if (id) {
+    const byId = active.find((person) => person._id === id);
+    if (byId) return toResolvedPerson(byId);
+  }
+
+  const name = ref.name?.trim().toLowerCase();
+  if (!name) return undefined;
+
+  const companyOf = (person: Person) =>
+    typeof person.attributes?.company === "string"
+      ? person.attributes.company.trim().toLowerCase()
+      : "";
+
+  const exact = active.find(
+    (person) =>
+      person.name?.trim().toLowerCase() === name || companyOf(person) === name,
+  );
+  if (exact) return toResolvedPerson(exact);
+
+  const partial = active.find((person) => {
+    const pName = person.name?.trim().toLowerCase() ?? "";
+    const pCompany = companyOf(person);
+    return (
+      (pName && (pName.includes(name) || name.includes(pName))) ||
+      (pCompany && (pCompany.includes(name) || name.includes(pCompany)))
+    );
+  });
+  return partial ? toResolvedPerson(partial) : undefined;
+}
+
+/**
+ * Direct contact value for a named or ID-referenced team, vendor, or owner.
  *
  * Server-only: used to populate operator approval cards so staff can dial or
  * email without exposing raw contact details to the model.
  */
 export function getPersonContact(
-  query: string,
+  nameOrId: string,
   channel: "phone" | "email",
 ): string | undefined {
-  const person = matchPeople(query, 1)[0];
-  const contacts = (person?.contacts ?? []) as RawContact[];
-  return contacts.find((contact) => contact.type === channel)?.value;
+  const resolved =
+    resolvePerson({ id: nameOrId }) ?? resolvePerson({ name: nameOrId });
+  if (!resolved) return undefined;
+  return channel === "email" ? resolved.email : resolved.phone;
 }
 
 /* -------------------------------------------------------------------------- */

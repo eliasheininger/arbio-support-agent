@@ -4,35 +4,34 @@
 
 ## Steps
 
-1. Check immediately whether a child is locked inside or there is a medical
-   need. If yes, tell the guest to call emergency services (112/110) first —
-   before anything else — and call `escalate_to_human` (`urgency: "urgent"`,
-   `channel: "phone"`).
-2. Before assuming the guest typed the code wrong, call `get_lock_status`,
-   `get_apartment`, and `search_ops_emails` (recent door-code changes often
-   arrive there). A flat battery or unreachable lock explains most lockouts.
-3. You cannot open doors remotely or share codes yourself.
-   - If the smart lock is reachable and the guest needs the code, propose
-     `request_access_code` (`what: "door_code"`).
-   - If the lock is dead/offline or the code fails, check `get_apartment` for
-     backup key instructions. Before proposing `request_access_code`
-     (`what: "key_box_code"`), first call `raise_job`
-     (`department: "housekeeping"`) so the backup key stays tracked until the
-     cleaning partner checks it back in at the next cleaning. (Remember: a
-     gated tool ends your turn, so run auto lookups and `raise_job` first.)
-4. Still no way in (or no backup key exists): call `check_availability` for
-   replacement flats, look up a locksmith via `find_team_or_vendor`, and either
-   propose `dispatch_vendor` (locksmith, `channel: "phone"`), propose
-   `offer_move`, or call `escalate_to_human` (`urgency: "urgent"`,
-   `channel: "phone"`) for Property Management on call. A move must be
-   considered; if the guest declines a move, a human handles any full refund
-   (`offer_compensation`). Never promise a move or refund yourself.
-5. Once access is arranged, do not close the case until the guest confirms
-   they are safely inside.
+1. If a child is locked inside or there is a medical need, tell the guest to
+   call emergency services (112/110) first, before anything else, and call
+   `escalate_to_human` (`urgency: "urgent"`, `channel: "phone"`).
+2. Find out which door it is. Before assuming the guest typed the code wrong,
+   call `get_lock_status`, `get_apartment` and `search_ops_emails` (a changed
+   house door code is often announced there). A flat battery or an unreachable
+   lock explains most lockouts.
+3. Lock reachable: propose `request_access_code` (`what: "door_code"`). You
+   cannot open a door remotely; put it in the reason so the colleague can try.
+4. Lock dead or unreachable, or the code still fails: send the guest to the
+   backup key if `get_apartment` lists one. First call `raise_job`
+   (`department: "housekeeping"`, `priority: "medium"`) to get the key back at
+   the next cleaning, then propose `request_access_code`
+   (`what: "key_box_code"`). The job stays open until the key is back. If the
+   backup key ends up not being used, call `cancel_job` for it.
+5. Still no way in, or no backup key: Property Management on call, a locksmith
+   or a move. **A move must be offered**; if the guest says no, they get a full
+   refund. Call `check_availability` for the remaining nights and propose
+   `offer_move`. If a locksmith is the faster way in, propose `dispatch_vendor`
+   (`channel: "phone"`) instead and say in the reason which flats are free. If
+   neither works, or the guest declines the move, call `escalate_to_human`
+   (`urgency: "urgent"`, `channel: "phone"`) with what is owed: a colleague
+   settles the refund.
+6. Stay with the guest. Nothing is solved until they confirm they are inside.
 
 ## What often goes wrong
 
-- Some flats have no backup key at all, so a move (`offer_move`) or locksmith
-  (`dispatch_vendor`) is the only way out.
-- Never assume the guest mistyped the code before checking `get_lock_status`
-  and `search_ops_emails`.
+- Some flats have no backup at all, so a move is the only way out.
+- No locksmith may be on file in `find_team_or_vendor`. Propose the visit
+  anyway and say so.
+- The guest is told a key box exists and then left without its code.

@@ -139,6 +139,8 @@ export interface Unit {
 export interface Reservation {
   resourceId: string;
   unitResourceId: string;
+  /** Where it was booked, e.g. "airbnbOfficial" or "direct". */
+  channelName?: string;
   listingName?: string;
   lifecycleState?: string;
   paymentState?: string;

@@ -4,7 +4,8 @@
  * The loop is deliberately short-lived. It asks the model, runs whatever auto
  * tools it calls, and asks again — until the model either writes a reply or
  * reaches for a gated tool. A gated tool ends the turn there and then: the
- * proposal goes to a human, and the decision starts a *new* turn later.
+ * proposal goes to a human. Their decision is carried out by the routes, not by
+ * the model: the next turn runs when the guest next writes.
  *
  * That is why there is no waiting here, and no resumable state. Minutes may
  * pass before someone approves, the process may restart in between, and none

@@ -5,39 +5,37 @@
 ## Steps
 
 1. Check a move is really needed. If the problem can be fixed within 1 to 3
-   hours and the flat is usable, the guest stays (follow `something-broken` or
-   `not-clean` instead).
-2. Call `check_availability` for the affected nights (matching the guest count
-   and pets). Prefer replacements in this order: same building and same type;
-   same building, equal or better; nearby, same category; anywhere in the
-   city. Avoid units marked `needsCheck` when a clean alternative is free.
-3. Never promise or name a specific replacement flat to the guest before a
-   human holds it and approves. Propose `offer_move` with the affected nights
-   and the best `targetUnitId` from `check_availability`.
-4. Once a human approves and holds the replacement, give the guest one clear
-   option, an honest apology, and any downgrade stated plainly, and ask
-   whether they are happy to move.
-5. If the guest says yes, a human moves the booking, Central Ops adjusts both
-   cleanings, the empty flat is blocked, Property Management is told, and new
-   check-in details are sent by hand. If the guest says no — or no suitable
-   flat is free — do not promise a refund yourself; propose
-   `offer_compensation` or call `escalate_to_human` for cancellation and
-   refund.
-6. Do not call `close_case` when the guest merely agrees to move. Close only
-   after the guest confirms they are settled in the new flat (or cancellation
-   and refund are finished). No answer is not a yes.
+   hours and the flat is usable, the guest stays (`something-broken` or
+   `not-clean`).
+2. Call `check_availability` for the affected nights. Choose in this order:
+   same building and same type; same building, equal or better; nearby, same
+   category; anywhere in the city. It matches guests and pets but not beds, so
+   ask for the beds to be checked in your proposal. Prefer a flat without
+   `needsCheck`.
+3. The replacement is held **before** anything is said to the guest. Propose
+   `offer_move` with the affected nights and the best `targetUnitId`, and do
+   not name a flat. The colleague who approves it holds the flat.
+4. The guest gets one option, an honest apology, any downgrade stated plainly,
+   and the question whether they are happy to move. The colleague sends this,
+   as you are not told when the flat is held. When the guest writes again, call
+   `get_case_requests` to see where the move stands before you answer.
+5. If yes: a colleague moves the booking and sends the new check-in details,
+   Central Ops fixes both cleanings, the empty flat is blocked and Property
+   Management told. If no, or no flat is free: call `escalate_to_human`
+   (`urgency: "high"`, `channel: "phone"`) so the booking is cancelled and
+   refunded. Do not put a figure on the refund.
+6. The case closes only when the guest confirms the move worked out. Agreeing
+   to move is not that. No answer is not a yes.
 
 ## What often goes wrong
 
-- If no flat is free, the guest may cancel the unused nights for free (handled
-  by a human).
-- A group is only split across two flats if they explicitly agree.
+- If no flat is free, the guest may cancel the unused nights for free.
+- A group is only split across two flats if they agree.
 - Cancelling within 48 hours of arrival is penalised by the booking platforms.
-- A booking moved by hand can stop automatic messages, so new check-in
+- A booking moved by hand can stop the automatic messages, so new
   instructions must be sent by hand.
 
 ## Not settled
 
 Arbio's pages disagree on how long the empty flat stays blocked, and on
 whether Guest Communication may start a move before Guest Experience agrees.
-Always wait for human approval via `offer_move`.

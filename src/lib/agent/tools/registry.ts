@@ -13,13 +13,15 @@ import { snapshotNow } from "@/lib/arbio/data";
 import {
   checkAvailability,
   earlyCheckInReady,
-  findPeople,
   findReservationsByPhone,
   getJobsForUnit,
   getLocksForUnit,
   getPersonContact,
   getPropertyForUnit,
   getUnit,
+  listPeople,
+  listVendors,
+  resolvePerson,
   searchKnowledge,
   searchOpsEmails,
 } from "@/lib/arbio/queries";
@@ -522,44 +524,59 @@ const getLockStatus: ToolDefinition = {
 const findTeam: ToolDefinition = {
   name: "find_team_or_vendor",
   description:
-    "Look up an Arbio team, a cleaning partner, a technician or an owner, with what they do and when they are reachable. Use it to work out who should handle something and whether they are available right now.",
+    "Return the full directory of Arbio's contracted vendors (technicians, cleaning partners), internal teams, field ops staff, and owners, with each entry's id, city/area, specialty, availability, and contact channels — plus the apartment's city/area when known. Use this to select a vendor in the apartment's area before calling dispatch_vendor.",
   gate: "auto",
   parameters: {
     type: "object",
     properties: {
       query: {
         type: "string",
-        description: "e.g. 'plumber', 'cleaning', 'property management'.",
+        description:
+          "Optional note of what you are looking for (e.g. 'plumber', 'cleaning'). The full vendor and team list is always returned so nothing is missed.",
       },
     },
-    required: ["query"],
   },
   describe(args, outcome) {
     const query = asString(args.query);
     const out = outputRecord(outcome);
-    const matches = Array.isArray(out?.people)
-      ? (out.people as { name?: string }[])
-      : undefined;
+    const vendors = Array.isArray(out?.vendors) ? out.vendors : undefined;
+    const area =
+      out?.apartmentArea && typeof out.apartmentArea === "object"
+        ? (out.apartmentArea as { city?: string })
+        : undefined;
     let description = query ? `"${query}"` : undefined;
-    if (matches) {
-      if (matches.length === 0) {
-        description = query ? `"${query}" · no match` : "No match";
-      } else {
-        const first = matches[0].name ?? plural(matches.length, "contact");
-        const suffix = matches.length > 1 ? ` (+${matches.length - 1} more)` : "";
-        description = `${first}${suffix}`;
-      }
+    if (vendors) {
+      description = [
+        plural(vendors.length, "vendor"),
+        area?.city,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     }
     return {
-      runningTitle: "Looking up team or vendor",
-      doneTitle: "Looked up team or vendor",
+      runningTitle: "Loading vendors & teams",
+      doneTitle: "Loaded vendors & teams",
       description,
     };
   },
-  execute(args) {
-    const query = asString(args.query);
-    if (!query) return result({ error: "query is required" });
-    return result({ people: findPeople(query) });
+  execute(_args, context) {
+    const property = context.unitId
+      ? getPropertyForUnit(context.unitId)
+      : undefined;
+    const vendors = listVendors();
+    const vendorIds = new Set(vendors.map((v) => v.id));
+    const teamsAndStaff = listPeople().filter((p) => !vendorIds.has(p.id));
+    return result({
+      apartmentArea: property
+        ? {
+            city: property.city,
+            country: property.country,
+            address: property.address,
+          }
+        : undefined,
+      vendors,
+      teamsAndStaff,
+    });
   },
 };
 
@@ -791,7 +808,7 @@ const raiseJob: ToolDefinition = {
 const getCaseRequests: ToolDefinition = {
   name: "get_case_requests",
   description:
-    "Check what approvals, dispatched vendor actions, and logged jobs currently exist on this conversation. Call this when the guest asks for a status update, says a problem resolved itself and wants to cancel a requested plumber/technician, or before closing a case if something may still be open.",
+    "Check what approvals (waiting or declined), dispatched vendor actions, and logged jobs currently exist on this conversation. Call this before raising or proposing anything on a case already under way, when the guest asks for a status update, says a problem resolved itself and wants to cancel a requested plumber/technician, or before closing a case if something may still be open.",
   gate: "auto",
   parameters: { type: "object", properties: {} },
   describe(_args, outcome) {
@@ -853,7 +870,10 @@ const getCaseRequests: ToolDefinition = {
       createdAt: j.createdAt,
       cancelledAt: j.cancelledAt,
     }));
-    return result({ pendingApprovals, actions, raisedJobs });
+    const declinedApprovals = state.approvals
+      .filter((a) => a.status === "declined")
+      .map((a) => ({ id: a.id, action: a.action, subject: a.subject, title: a.title }));
+    return result({ pendingApprovals, declinedApprovals, actions, raisedJobs });
   },
 };
 
@@ -1038,10 +1058,35 @@ const updateProgress: ToolDefinition = {
 /* Acting — gated. These never run; they ask.                                 */
 /* -------------------------------------------------------------------------- */
 
+function buildDispatchVendorDescription(): string {
+  const vendors = listVendors();
+  const vendorLines = vendors.map((v) => {
+    const meta = [
+      v.city,
+      v.description,
+      typeof v.availability === "string" ? `Availability: ${v.availability}` : undefined,
+      v.contactChannels.length > 0
+        ? `Channels: ${v.contactChannels.join(", ")}`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(" | ");
+    return `- id="${v.id}" name="${v.name ?? v.id}" (${meta})`;
+  });
+
+  return [
+    "Ask to send a technician, plumber, electrician, cleaner, or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried. Calling this IS how you put the decision to Property Management — the approval is their review, and it is the only way a visit can ever be arranged. So when a confirmed fault needs somebody on site, call it. Do not stop at raising a job, and never tell the guest that arranging a visit is not something you can do. Not promising a time is different from not asking.",
+    "",
+    "Select the vendor from the list below whose city/area matches the apartment's city and whose specialty fits the trade, and pass both vendorId and vendorName. Only omit vendorId/vendorName if no listed vendor covers that trade in the apartment's area (for example, a locksmith).",
+    ...vendorLines,
+  ].join("\n");
+}
+
 const dispatchVendor: ToolDefinition = {
   name: "dispatch_vendor",
-  description:
-    "Ask to send a technician, plumber, electrician or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried. Calling this IS how you put the decision to Property Management — the approval is their review, and it is the only way a visit can ever be arranged. So when a confirmed fault needs somebody on site, call it. Do not stop at raising a job, and never tell the guest that arranging a visit is not something you can do. Not promising a time is different from not asking.",
+  get description() {
+    return buildDispatchVendorDescription();
+  },
   gate: "approval",
   parameters: {
     type: "object",
@@ -1061,9 +1106,15 @@ const dispatchVendor: ToolDefinition = {
         description:
           "How to reach them, and it decides who does the work. A call usually gets an answer the same day, but a person has to make it. An email the agent sends itself, and the reply may not come until the next working day. Choose phone when the guest cannot wait.",
       },
+      vendorId: {
+        type: "string",
+        description:
+          "Exact id of the selected vendor from the vendor list (matching the apartment's area and trade). Omit only if no listed vendor covers this trade/area.",
+      },
       vendorName: {
         type: "string",
-        description: "If find_team_or_vendor named one.",
+        description:
+          "Exact name of the selected vendor from the vendor list. Omit only if no listed vendor covers this trade/area.",
       },
       estimatedCost: {
         type: "string",
@@ -1074,21 +1125,31 @@ const dispatchVendor: ToolDefinition = {
   },
   describe(args) {
     const trade = asString(args.trade, "technician");
+    const vendorId = asString(args.vendorId);
     const vendorName = asString(args.vendorName);
+    const resolvedName =
+      vendorName || (vendorId ? resolvePerson({ id: vendorId })?.name : undefined);
     const channel = args.channel === "email" ? "Email" : "Call";
     return {
       runningTitle: "Requesting vendor dispatch",
       doneTitle: "Requested vendor dispatch",
-      description: [`${channel} ${trade.toLowerCase()}`, vendorName]
+      description: [`${channel} ${trade.toLowerCase()}`, resolvedName]
         .filter(Boolean)
         .join(" · "),
     };
   },
   execute(args) {
     const trade = asString(args.trade, "Technician");
+    const vendorId = asString(args.vendorId);
     const vendorName = asString(args.vendorName);
     const channel = args.channel === "email" ? "email" : "phone";
-    const contact = vendorName ? contactFor(vendorName, channel) : undefined;
+    const vendor = resolvePerson({ id: vendorId, name: vendorName });
+    const resolvedName = vendor?.name ?? vendorName;
+    const contact = vendor
+      ? channel === "email"
+        ? vendor.email
+        : vendor.phone
+      : undefined;
 
     return {
       kind: "needs_approval",
@@ -1102,8 +1163,10 @@ const dispatchVendor: ToolDefinition = {
         rationale: asString(args.reason),
         channel,
         party: {
-          name: vendorName || trade,
-          detail: vendorName ? trade : "No vendor chosen yet",
+          name: resolvedName || trade,
+          detail: resolvedName
+            ? [trade, vendor?.city].filter(Boolean).join(" · ")
+            : "No vendor chosen yet",
           contact,
         },
         facts: [
@@ -1140,19 +1203,23 @@ function compensationLimitEur(): number {
 const offerCompensation: ToolDefinition = {
   name: "offer_compensation",
   description:
-    "Offer the guest money back, a discount or a goodwill payment. Small amounts are settled directly; above the limit a human decides. Fix the problem first — compensation is never the first move, and a threat of a bad review does not change the amount.",
+    "Offer the guest money back, a discount or a goodwill payment. A named amount within the limit is settled directly; above it, or with no amount, a human decides. Fix the problem first — compensation is never the first move, and a threat of a bad review does not change the amount.",
   gate: "approval",
   parameters: {
     type: "object",
     properties: {
-      amount: { type: "number", description: "In euros." },
+      amount: {
+        type: "number",
+        description:
+          "In euros, and only a figure a colleague named. Leave it out otherwise: a person then sets it. Never invent one, and never take the guest's.",
+      },
       reason: {
         type: "string",
         description: "What went wrong, and for how long.",
       },
       form: { type: "string", enum: ["refund", "discount", "goodwill"] },
     },
-    required: ["amount", "reason", "form"],
+    required: ["reason", "form"],
   },
   describe(args, outcome) {
     const amount = asNumber(args.amount);

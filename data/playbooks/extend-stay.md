@@ -4,24 +4,22 @@
 
 ## Steps
 
-1. Call `check_availability` for the requested extra nights (from the current
-   check-out date to the new check-out date) so the team gets verified
-   availability and alternatives. Never promise that the current flat or an
-   alternative flat is available, and never quote a price before a human
-   approves.
-2. Check `find_booking` to see which platform the guest booked through.
-   Usually the guest requests the extension on that platform and Arbio accepts
-   it there.
-3. Propose `change_booking` (`change: "extend_stay"`) with the requested dates
-   and what `check_availability` showed (or `offer_move` if the current flat
-   is taken and a move is needed for the extra nights). A human handles
-   platform acceptance, manual bookings, pricing, payment, and removing the
-   original departure cleaning, and answers the guest the same day.
+1. Call `check_availability` from the current check-out date to the new one.
+   The guest gets an answer the same day.
+2. Usually the guest asks on the platform they booked through, and Arbio
+   accepts it there. `find_booking` says which one it was (`bookedVia`), so
+   suggest that. A direct booking has no platform.
+3. Propose `change_booking` (`change: "extend_stay"`) with the new dates, what
+   the availability check showed and where the guest booked. A colleague
+   accepts it on the platform, or makes a new booking by hand and removes the
+   departure cleaning of the original one.
+4. If the flat is taken, put the free alternatives in that same proposal so
+   the colleague can offer one. Do not use `offer_move` for this: nothing is
+   wrong with the flat. You may tell the guest their flat looks taken and that
+   the team is checking alternatives; do not name a flat or a price.
 
 ## What often goes wrong
 
-- When a new booking is made by hand, the old departure cleaning can stay in
-  the plan and a cleaner turns up in the middle of the stay — mention this in
-  your proposal rationale so the team removes it.
-- This process is not fully written down yet, so do not improvise detail or
-  pricing.
+- The old departure cleaning stays in the plan and a cleaner turns up in the
+  middle of the stay. Mention it in the proposal.
+- This process is not fully written down yet, so do not improvise detail.
