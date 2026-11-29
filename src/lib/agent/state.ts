@@ -1039,6 +1039,38 @@ function cleanPhaseTitle(raw: string): string {
   return `${flat.slice(0, PHASE_TITLE_MAX - 1).trimEnd()}…`;
 }
 
+const ARTICLES = new Set(["a", "an", "the"]);
+
+/**
+ * Whether two stage names mean the same stage.
+ *
+ * The agent names stages in its own words and does not always repeat them
+ * exactly: "Investigating heating issue" on one turn, "Investigating the
+ * heating issue" on the next. Compared as written, the second checks off the
+ * first and opens a copy of it, and Progress lists the same step twice.
+ *
+ * So case, spacing, punctuation and English articles are ignored — and
+ * nothing else. Stages that differ by a real word ("Waiting for the
+ * engineer", "Waiting for the guest") are different stages, and a looser
+ * match would merge them and lose the step the case actually took.
+ *
+ * Only for comparing: the stored title stays as the agent wrote it.
+ */
+function samePhase(a: string, b: string): boolean {
+  if (a.toLowerCase() === b.toLowerCase()) return true;
+  const key = (title: string) =>
+    title
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .split(/\s+/)
+      .filter((word) => word && !ARTICLES.has(word))
+      .join(" ");
+  // A name of nothing but articles or punctuation has no key, and two empty
+  // keys would make any two such names one stage.
+  const keyA = key(a);
+  return keyA !== "" && keyA === key(b);
+}
+
 function finishOpenPhase(state: AgentState, at: string): StoredPhase | undefined {
   const open = state.phases.find((phase) => phase.status === "open");
   if (open) {
@@ -1082,7 +1114,8 @@ function currentIssue(phases: StoredPhase[]): number {
  * Move the case to the stage the agent names.
  *
  * Naming the stage the case is already at changes nothing, so a repeat costs
- * the panel no duplicate row.
+ * the panel no duplicate row — including a repeat in slightly different
+ * words (see `samePhase`).
  *
  * Naming one on a closed case starts a new issue. The guest has come back
  * with something to do, and a case that is being worked does not belong in
@@ -1140,7 +1173,7 @@ export function advancePhase(
   }
 
   const current = state.phases.find((phase) => phase.status === "open");
-  if (current && current.title.toLowerCase() === title.toLowerCase()) {
+  if (current && samePhase(current.title, title)) {
     return { ok: true, changed: false, current };
   }
 
