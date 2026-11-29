@@ -9,6 +9,7 @@ import { POST as complete } from "@/app/api/actions/route";
 import { createApproval, decideApproval, findApproval } from "@/lib/agent/state";
 import { reservations } from "@/lib/arbio/data";
 import { findReservationsByPhone } from "@/lib/arbio/queries";
+import { SESSION_COOKIE, sessionToken } from "@/lib/auth/session";
 import { config, proxy } from "@/proxy";
 
 before(() => {
@@ -21,43 +22,57 @@ describe("operator authentication", () => {
   const saved = { ...env };
   beforeEach(() => {
     env.DASHBOARD_PASSWORD = "correct horse";
-    delete env.DASHBOARD_USERNAME;
   });
   afterEach(() => {
-    for (const key of ["NODE_ENV", "DASHBOARD_PASSWORD", "DASHBOARD_USERNAME"]) {
+    for (const key of ["NODE_ENV", "DASHBOARD_PASSWORD"]) {
       if (saved[key] === undefined) delete env[key];
       else env[key] = saved[key];
     }
   });
 
-  const status = (authorization?: string, path = "/api/conversations") =>
-    proxy(
-      new NextRequest(`http://test${path}`, {
-        headers: authorization ? { authorization } : {},
-      }),
-    ).status;
-  const basic = (pair: string) =>
-    `Basic ${Buffer.from(pair).toString("base64")}`;
-
-  it("turns away a request with no, wrong or malformed credentials", () => {
-    for (const header of [
-      undefined,
-      basic("arbio:wrong"),
-      basic("wrong:correct horse"),
-      basic("correct horse"),
-      "Bearer wrong",
-      "Bearer",
-      "Basic",
-      "Digest correct horse",
-    ])
-      assert.equal(status(header), 401, String(header));
-    assert.equal(status(undefined, "/"), 401);
+  const call = (
+    headers: Record<string, string> = {},
+    path = "/api/conversations",
+  ) => proxy(new NextRequest(`http://test${path}`, { headers }));
+  const status = (headers?: Record<string, string>, path?: string) =>
+    call(headers, path).status;
+  const cookie = (value: string) => ({ cookie: `${SESSION_COOKIE}=${value}` });
+  const basic = (pair: string) => ({
+    authorization: `Basic ${Buffer.from(pair).toString("base64")}`,
   });
 
-  it("lets in the right ones", () => {
-    assert.equal(status(basic("arbio:correct horse")), 200);
+  it("turns away an API request with no, wrong or malformed credentials", () => {
+    for (const headers of [
+      undefined,
+      cookie(""),
+      cookie("not a token"),
+      cookie(sessionToken("some other password")),
+      { authorization: "Bearer wrong" },
+      { authorization: "Bearer" },
+      // Basic Auth is gone: it is what put the browser's own dialog in front
+      // of the dashboard, and the password alone is enough.
+      basic("arbio:correct horse"),
+      { authorization: "Digest correct horse" },
+    ])
+      assert.equal(status(headers), 401, JSON.stringify(headers));
+  });
+
+  it("sends a browser to the login page, remembering where it was going", () => {
+    const home = call(undefined, "/");
+    assert.equal(home.status, 307);
+    assert.equal(new URL(home.headers.get("location")!).pathname, "/login");
+
+    const deep = call(undefined, "/simulator?tenant=49123");
+    const location = new URL(deep.headers.get("location")!);
+    assert.equal(location.pathname, "/login");
+    assert.equal(location.searchParams.get("next"), "/simulator?tenant=49123");
+  });
+
+  it("lets in a session cookie and a bearer password", () => {
+    assert.equal(status(cookie(sessionToken("correct horse"))), 200);
+    assert.equal(status(cookie(sessionToken("correct horse")), "/"), 200);
     env.DASHBOARD_PASSWORD = "token";
-    assert.equal(status("Bearer token"), 200);
+    assert.equal(status({ authorization: "Bearer token" }), 200);
   });
 
   it("fails closed in production without a password, and is open in dev", () => {
@@ -68,7 +83,7 @@ describe("operator authentication", () => {
     assert.equal(status(), 200);
   });
 
-  it("covers every page and route but the signed webhooks", () => {
+  it("covers every page and route but the login page and signed webhooks", () => {
     const matcher = new RegExp(`^${config.matcher[0]}$`);
     for (const path of [
       "/",
@@ -83,7 +98,11 @@ describe("operator authentication", () => {
       "/api/whatsapp/webhooks",
     ])
       assert.ok(matcher.test(path), path);
-    for (const path of ["/api/whatsapp/webhook", "/api/whatsapp/vonage"])
+    for (const path of [
+      "/login",
+      "/api/whatsapp/webhook",
+      "/api/whatsapp/vonage",
+    ])
       assert.ok(!matcher.test(path), path);
   });
 });

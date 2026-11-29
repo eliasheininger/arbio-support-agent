@@ -27,6 +27,7 @@ import { record, summarise } from "./activity";
 import { geminiConfigured } from "./gemini";
 import { runAgentTurn } from "./run";
 import {
+  askAfterSilence,
   createApproval,
   ensureStateLoaded,
   flagForAttention,
@@ -52,7 +53,10 @@ async function supersededBy(
   conversationId: string,
 ): Promise<boolean> {
   const current = await getConversation(conversationId);
-  const lastInbound = current?.messages.findLast(
+  // If an operator deleted the chat while this turn was in flight, do not
+  // send a reply that would resurrect it.
+  if (!current) return true;
+  const lastInbound = current.messages.findLast(
     (m) => m.direction === "inbound" && !isReaction(m),
   );
   return lastInbound !== undefined && lastInbound.id !== message.id;
@@ -62,8 +66,14 @@ export async function handleInboundMessage(
   message: Message,
   conversation: Conversation,
 ): Promise<void> {
-  if (!autoreplyEnabled()) return;
   if (isReaction(message)) return;
+
+  // Asked of a person whether or not the agent will answer: a guest back
+  // after days of silence needs someone to decide on the case either way.
+  await ensureStateLoaded();
+  askIfQuietTooLong(message, conversation);
+
+  if (!autoreplyEnabled()) return;
 
   // Before anything reads or writes the mode: a cold process has an empty
   // map, and would take a conversation an operator put on manual for one on
@@ -229,4 +239,44 @@ function acknowledgement(message: Message, conversation: Conversation): string {
     `${greeting} — ${received} and someone from the Arbio team will be with you shortly. ` +
     `(Automated acknowledgement; the support agent is not available right now.)`
   );
+}
+
+/**
+ * How long a conversation may sit silent before a new message is a question
+ * for a person. A day by default: shorter catches a guest who simply took
+ * the afternoon to reply. `RESUME_QUESTION_AFTER_HOURS` overrides it.
+ */
+function quietThresholdMs(): number {
+  const hours = Number(process.env.RESUME_QUESTION_AFTER_HOURS);
+  return (Number.isFinite(hours) && hours > 0 ? hours : 24) * 3_600_000;
+}
+
+function describeGap(ms: number): string {
+  const hours = Math.round(ms / 3_600_000);
+  if (hours < 48) return `${hours} hours`;
+  return `${Math.round(hours / 24)} days`;
+}
+
+/**
+ * A message after a long silence goes to a person to decide on: is the
+ * earlier case over, or still going? See `askAfterSilence`.
+ *
+ * Measured from the message before this one, whoever sent it — an operator's
+ * last word counts as the conversation being alive. A first message has
+ * nothing before it and is never a return.
+ */
+function askIfQuietTooLong(message: Message, conversation: Conversation): void {
+  const index = conversation.messages.findIndex((m) => m.id === message.id);
+  const previous =
+    index > 0
+      ? conversation.messages[index - 1]
+      : index === -1
+        ? conversation.messages.at(-1)
+        : undefined;
+  if (!previous) return;
+  const gap =
+    new Date(message.createdAt).getTime() -
+    new Date(previous.createdAt).getTime();
+  if (!(gap >= quietThresholdMs())) return;
+  askAfterSilence(conversation.id, describeGap(gap));
 }

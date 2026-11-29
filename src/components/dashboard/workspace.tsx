@@ -1,6 +1,7 @@
 "use client";
 
-import { PanelLeft, PanelRight } from "lucide-react";
+import Link from "next/link";
+import { MessagesSquare, PanelLeft, PanelRight, Send } from "lucide-react";
 import { cn } from "cn";
 import {
   useCallback,
@@ -9,9 +10,19 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -35,6 +46,7 @@ import type {
 import { localTimestamp } from "@/lib/time";
 import { toDashboardConversation } from "@/lib/conversations/to-dashboard";
 import type { Conversation as StoredConversation } from "@/lib/conversations/types";
+import type { WhatsAppMode } from "@/lib/whatsapp";
 
 const PANES_STORAGE_KEY = "arbio:dashboard:panes";
 
@@ -61,7 +73,8 @@ function alreadyStored(local: Message, stored: Message[]): boolean {
 }
 
 /**
- * The conversations the gateway has actually recorded.
+ * The conversations the gateway has actually recorded — the dashboard's only
+ * source. Nothing here is invented: an empty store means an empty screen.
  *
  * Polled rather than streamed: at this scale an interval is far less
  * machinery than an SSE channel that then has to be kept working. The raw
@@ -71,8 +84,14 @@ function alreadyStored(local: Message, stored: Message[]): boolean {
  * Returns null until the first reply, which lets the caller tell "not loaded
  * yet" apart from "loaded, and there is nothing there".
  */
-function useLiveConversations(): Conversation[] | null {
-  const [live, setLive] = useState<Conversation[] | null>(null);
+interface LiveTranscript {
+  conversations: Conversation[];
+  /** Which gateway recorded them. Only the empty state needs it. */
+  mode: WhatsAppMode;
+}
+
+function useLiveConversations(): LiveTranscript | null {
+  const [live, setLive] = useState<LiveTranscript | null>(null);
   const lastPayload = useRef<string>("");
 
   useEffect(() => {
@@ -86,14 +105,18 @@ function useLiveConversations(): Conversation[] | null {
         if (cancelled || text === lastPayload.current) return;
         lastPayload.current = text;
         const data = JSON.parse(text) as {
+          mode: WhatsAppMode;
           conversations: StoredConversation[];
         };
-        setLive(data.conversations.map(toDashboardConversation));
+        setLive({
+          mode: data.mode,
+          conversations: data.conversations.map(toDashboardConversation),
+        });
       } catch (cause) {
         // A dev-server restart or a dropped request: the next tick retries and
-        // the dashboard keeps what it last had. Logged because swallowing it
-        // silently makes the fallback to seeded data look like a mystery
-        // rather than a failed fetch.
+        // the dashboard keeps what it last had. Logged because this is the
+        // dashboard's only source of conversations — swallowing it silently
+        // would make a failed fetch look like an empty inbox.
         console.error("[dashboard] live conversations unavailable", cause);
       }
     }
@@ -175,9 +198,108 @@ function writePanes(next: Panes) {
 
 type ApprovalStatus = ApprovalRequest["status"];
 
-interface WorkspaceProps {
+/**
+ * What the chat pane says when there is no chat to open.
+ *
+ * Drawn inside the same card the thread lives in, so an empty inbox still
+ * reads as the dashboard — waiting for its first message — rather than as a
+ * blank page with a sentence in it. Used both when the store has nothing and
+ * when the operator has just deleted the last chat, so the two look alike.
+ *
+ * `simulatorReachable` offers the simulator as the way to make a first chat.
+ * Only where the route exists: pointing an operator at a 404 is worse than
+ * saying nothing.
+ */
+function EmptyInbox({ simulatorReachable }: { simulatorReachable: boolean }) {
+  return (
+    <div className="flex max-w-sm flex-col items-center text-center">
+      <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+        <MessagesSquare className="size-5" aria-hidden />
+      </div>
+      <h2 className="mt-4 text-base font-medium text-foreground">
+        No conversations yet
+      </h2>
+      <p className="mt-1.5 text-sm text-balance text-muted-foreground">
+        When a guest writes to the WhatsApp number, the chat opens here and the
+        agent starts on it.
+      </p>
+      {simulatorReachable && (
+        // A link styled as a button: it navigates, so it is announced as one.
+        <Link
+          href="/simulator"
+          className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-5")}
+        >
+          <Send data-icon="inline-start" aria-hidden />
+          Send a test message
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The shell with nothing to show in it.
+ *
+ * Only the chat card, not the three panes: an empty nav beside an empty
+ * context panel reads as a broken screen. The card keeps the inset it has
+ * when there are conversations, so the page does not jump when one arrives.
+ */
+function WorkspaceNotice({ children }: { children: ReactNode }) {
+  return (
+    <div className="h-full bg-background p-5">
+      <div className="flex h-full items-center justify-center rounded-md border border-border bg-card px-6 py-10">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The dashboard.
+ *
+ * Every conversation on screen is one the store has recorded; there is no
+ * seeded stand-in behind them, so until the first poll answers there is
+ * nothing to draw. The two empty cases are kept apart deliberately — saying
+ * "no conversations" while the first request is still in flight would be a
+ * lie, and an empty inbox is not a slow one.
+ *
+ * `skeleton` is the prerendered shell for the first of those, passed in from
+ * the page so it stays a server component. It is what the static HTML
+ * contains, so it is also the first thing painted, before this component has
+ * hydrated or asked the gateway anything.
+ */
+export function Workspace({ skeleton }: { skeleton: ReactNode }) {
+  const live = useLiveConversations();
+
+  if (live === null) return <>{skeleton}</>;
+
+  // Mirrors `isSimulatorEnabled()` rather than calling it: that reads
+  // WHATSAPP_MODE, which is server-only, so the mode has to come off the
+  // payload.
+  const simulatorReachable =
+    process.env.NODE_ENV !== "production" || live.mode === "mock";
+
+  if (live.conversations.length === 0) {
+    return (
+      <WorkspaceNotice>
+        <EmptyInbox simulatorReachable={simulatorReachable} />
+      </WorkspaceNotice>
+    );
+  }
+
+  return (
+    <WorkspaceView
+      conversations={live.conversations}
+      simulatorReachable={simulatorReachable}
+    />
+  );
+}
+
+interface WorkspaceViewProps {
+  /** Never empty — `Workspace` handles that case before mounting this. */
   conversations: Conversation[];
-  defaultConversationId: string;
+  /** Whether `/simulator` exists, for the empty state after a last delete. */
+  simulatorReachable: boolean;
 }
 
 /**
@@ -188,11 +310,13 @@ interface WorkspaceProps {
  * survives a reload. Resizing is handled by react-resizable-panels through
  * the shadcn `Resizable` wrappers.
  */
-export function Workspace({
+function WorkspaceView({
   conversations,
-  defaultConversationId,
-}: WorkspaceProps) {
-  const [selectedId, setSelectedId] = useState(defaultConversationId);
+  simulatorReachable,
+}: WorkspaceViewProps) {
+  // The store returns most recently active first, so that is what the
+  // dashboard opens on.
+  const [selectedId, setSelectedId] = useState(conversations[0].id);
   const panes = useSyncExternalStore(subscribeToPanes, readPanes, serverPanes);
   const { nav: navOpen, context: contextOpen } = panes;
 
@@ -230,6 +354,12 @@ export function Workspace({
     Record<string, { messages: Message[]; actions: ActiveAction[] }>
   >({});
 
+  // Optimistically hidden conversations while a DELETE request is in flight
+  // (or seeded conversations removed locally).
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
+  const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!event.metaKey && !event.ctrlKey) return;
@@ -251,46 +381,42 @@ export function Workspace({
    * one — the navigation needs to know which conversations have work running
    * so it can say so.
    */
-  const live = useLiveConversations();
-  // Real conversations once there are any; the seeded ones until then, so the
-  // dashboard is never blank and the approval walkthrough still has somewhere
-  // to live.
-  const source = live && live.length > 0 ? live : conversations;
-
   const merged = useMemo(
     () =>
-      source.map((conversation) => {
-        const outcome = outcomes[conversation.id];
-        const status = decisions[conversation.approval?.id ?? ""];
-        return {
-          ...conversation,
-          mode: modes[conversation.id] ?? conversation.mode,
-          messages: outcome
-            ? [
-                ...conversation.messages,
-                ...outcome.messages.filter(
-                  (local) => !alreadyStored(local, conversation.messages),
-                ),
-              ]
-            : conversation.messages,
-          activeActions: outcome
-            ? [...conversation.activeActions, ...outcome.actions]
-            : conversation.activeActions,
-          approval:
-            conversation.approval && status
-              ? { ...conversation.approval, status }
-              : conversation.approval,
-          closeSuggestion:
-            conversation.closeSuggestion &&
-            answeredClose[conversation.id] !== conversation.closeSuggestion.at
-              ? conversation.closeSuggestion
-              : undefined,
-        };
-      }),
-    [source, outcomes, decisions, modes, answeredClose],
+      conversations
+        .filter((conversation) => !deletedIds.has(conversation.id))
+        .map((conversation) => {
+          const outcome = outcomes[conversation.id];
+          const status = decisions[conversation.approval?.id ?? ""];
+          return {
+            ...conversation,
+            mode: modes[conversation.id] ?? conversation.mode,
+            messages: outcome
+              ? [
+                  ...conversation.messages,
+                  ...outcome.messages.filter(
+                    (local) => !alreadyStored(local, conversation.messages),
+                  ),
+                ]
+              : conversation.messages,
+            activeActions: outcome
+              ? [...conversation.activeActions, ...outcome.actions]
+              : conversation.activeActions,
+            approval:
+              conversation.approval && status
+                ? { ...conversation.approval, status }
+                : conversation.approval,
+            closeSuggestion:
+              conversation.closeSuggestion &&
+              answeredClose[conversation.id] !== conversation.closeSuggestion.at
+                ? conversation.closeSuggestion
+                : undefined,
+          };
+        }),
+    [conversations, deletedIds, outcomes, decisions, modes, answeredClose],
   );
 
-  const selected = useMemo(
+  const selected = useMemo<Conversation | undefined>(
     () => merged.find((c) => c.id === selectedId) ?? merged[0],
     [merged, selectedId],
   );
@@ -365,13 +491,12 @@ export function Workspace({
    * Tell the server about a case-level move: who answers it, or that it is
    * over.
    *
-   * Seeded conversations have no `waId` — the store has never heard of them —
-   * so for those the change stops at the dashboard rather than posting an id
-   * the route can only 404. Resolves to whether the server took it.
+   * Resolves to whether the server took it. A conversation the store has
+   * dropped since the last poll gets a 404, which the callers treat as a
+   * refusal rather than assuming the move landed.
    */
   const postCase = useCallback(
     (conversation: Conversation, body: Record<string, unknown>) => {
-      if (!conversation.waId) return Promise.resolve(true);
       return fetch("/api/case", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -417,6 +542,10 @@ export function Workspace({
    */
   const closeCase = useCallback(() => {
     const conversation = selected;
+    if (!conversation) return;
+    // Restored if the close is refused. Not assumed to be manual: the
+    // returning-guest question is asked in auto mode too.
+    const modeBefore = conversation.mode;
     answerClose(conversation);
     setModes((current) => ({ ...current, [conversation.id]: "auto" }));
     void postCase(conversation, { close: true, mode: "auto" }).then((ok) => {
@@ -426,13 +555,14 @@ export function Workspace({
         delete next[conversation.id];
         return next;
       });
-      setModes((current) => ({ ...current, [conversation.id]: "manual" }));
+      setModes((current) => ({ ...current, [conversation.id]: modeBefore }));
     });
   }, [selected, answerClose, postCase]);
 
   /** "Hand back to agent": not finished, but the agent can carry it. */
   const handBackToAgent = useCallback(() => {
     const conversation = selected;
+    if (!conversation) return;
     answerClose(conversation);
     changeMode(conversation, "auto");
   }, [selected, answerClose, changeMode]);
@@ -462,15 +592,68 @@ export function Workspace({
 
   /** "I've got it": the handover card goes, the conversation stays manual. */
   const acknowledgeHandover = useCallback(() => {
+    if (!selected) return;
     void postCase(selected, { acknowledgeHandover: true });
   }, [selected, postCase]);
 
   /** "Not yet": not finished, and it stays with the operator. */
   const dismissClose = useCallback(() => {
     const conversation = selected;
+    if (!conversation) return;
     answerClose(conversation);
     void postCase(conversation, { dismissClose: true });
   }, [selected, answerClose, postCase]);
+
+  const confirmDeleteChat = useCallback(async () => {
+    const target = pendingDelete;
+    if (!target) return;
+    setDeleting(true);
+
+    setDeletedIds((current) => new Set(current).add(target.id));
+    setPendingDelete(null);
+
+    if (!target.waId) {
+      setDeleting(false);
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `/api/conversations/${encodeURIComponent(target.id)}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok && response.status !== 404) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      setModes((current) => {
+        if (!(target.id in current)) return current;
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setOutcomes((current) => {
+        if (!(target.id in current)) return current;
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setAnsweredClose((current) => {
+        if (!(target.id in current)) return current;
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+    } catch (cause) {
+      console.error("[dashboard] deleting the chat failed", cause);
+      setDeletedIds((current) => {
+        const next = new Set(current);
+        next.delete(target.id);
+        return next;
+      });
+    } finally {
+      setDeleting(false);
+    }
+  }, [pendingDelete]);
 
   const setMessageStatus = useCallback(
     (
@@ -499,13 +682,13 @@ export function Workspace({
    * An operator writing to the guest themselves.
    *
    * The message goes into the transcript straight away so the screen stays
-   * responsive, then the gateway call catches up. Seeded conversations have no
-   * `waId` — the gateway has never heard of them — so for those the send stops
-   * at the transcript rather than posting a request that can only 409.
+   * responsive, then the gateway call catches up — and its answer settles
+   * whether the bubble reads as sent or failed.
    */
   const sendMessage = useCallback(
     (body: string) => {
       const conversation = selected;
+      if (!conversation) return;
       const sentAt = localTimestamp();
       const messageId = `operator-${sentAt}-${body.length}`;
 
@@ -519,7 +702,7 @@ export function Workspace({
         author: "operator",
         body,
         sentAt,
-        status: conversation.waId ? "sending" : "sent",
+        status: "sending",
       };
 
       setOutcomes((current) => {
@@ -535,8 +718,6 @@ export function Workspace({
           },
         };
       });
-
-      if (!conversation.waId) return;
 
       void fetch("/api/whatsapp/send", {
         method: "POST",
@@ -556,79 +737,139 @@ export function Workspace({
   );
 
   return (
-    <ResizablePanelGroup
-      orientation="horizontal"
-      className="h-full bg-background"
-    >
-      {navOpen && (
-        <>
-          <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
-            <ConversationNav
-              conversations={merged}
-              selectedId={selected.id}
-              onSelect={setSelectedId}
-              onCloseTicket={closeTicket}
-              onReopenTicket={reopenTicket}
-              onModeChange={changeMode}
-            />
-          </ResizablePanel>
-          <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
-        </>
-      )}
-
-      <ResizablePanel minSize="40%">
-        {/* When a side pane closes, keep its gutter so the card keeps the
-            same inset it has at the top and bottom. */}
-        <div
-          className={cn(
-            "h-full py-5",
-            !navOpen && "pl-5",
-            !contextOpen && "pr-5",
-          )}
-        >
-          <ChatPanel
-            conversation={selected}
-            onApprove={(id) => decideApproval(id, "approved")}
-            onDecline={(id) => decideApproval(id, "declined")}
-            onSend={sendMessage}
-            onModeChange={(mode) => changeMode(selected, mode)}
-            onCloseCase={closeCase}
-            onHandBack={handBackToAgent}
-            onDismissClose={dismissClose}
-            onAcknowledgeHandover={acknowledgeHandover}
-            headerStart={
-              <PaneToggle
-                side="left"
-                open={navOpen}
-                onToggle={toggleNav}
-                className="-ml-1"
+    <>
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="h-full bg-background"
+      >
+        {navOpen && (
+          <>
+            <ResizablePanel defaultSize="19%" minSize="14%" maxSize="30%">
+              <ConversationNav
+                conversations={merged}
+                selectedId={selected?.id}
+                onSelect={setSelectedId}
+                onCloseTicket={closeTicket}
+                onReopenTicket={reopenTicket}
+                onModeChange={changeMode}
+                onDeleteChat={setPendingDelete}
               />
-            }
-            headerEnd={
-              <PaneToggle
-                side="right"
-                open={contextOpen}
-                onToggle={toggleContext}
-                className="-mr-1"
-              />
-            }
-          />
-        </div>
-      </ResizablePanel>
+            </ResizablePanel>
+            <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
+          </>
+        )}
 
-      {contextOpen && (
-        <>
-          <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
-          <ResizablePanel defaultSize="24%" minSize="18%" maxSize="36%">
-            <ContextPanel
-              conversation={selected}
-              onCompleteAction={completeAction}
-              onTakeOverAction={takeOverAction}
-            />
-          </ResizablePanel>
-        </>
-      )}
-    </ResizablePanelGroup>
+        <ResizablePanel minSize="40%">
+          {/* When a side pane closes, keep its gutter so the card keeps the
+              same inset it has at the top and bottom. */}
+          <div
+            className={cn(
+              "h-full py-5",
+              !navOpen && "pl-5",
+              !contextOpen && "pr-5",
+            )}
+          >
+            {selected ? (
+              <ChatPanel
+                conversation={selected}
+                onApprove={(id) => decideApproval(id, "approved")}
+                onDecline={(id) => decideApproval(id, "declined")}
+                onSend={sendMessage}
+                onModeChange={(mode) => changeMode(selected, mode)}
+                onCloseCase={closeCase}
+                onHandBack={handBackToAgent}
+                onDismissClose={dismissClose}
+                onAcknowledgeHandover={acknowledgeHandover}
+                onDeleteChat={() => setPendingDelete(selected)}
+                headerStart={
+                  <PaneToggle
+                    side="left"
+                    open={navOpen}
+                    onToggle={toggleNav}
+                    className="-ml-1"
+                  />
+                }
+                headerEnd={
+                  <PaneToggle
+                    side="right"
+                    open={contextOpen}
+                    onToggle={toggleContext}
+                    className="-mr-1"
+                  />
+                }
+              />
+            ) : (
+              <div className="relative flex h-full flex-col items-center justify-center rounded-md border border-border bg-card px-6 text-center">
+                <div className="absolute inset-x-0 top-0 flex items-center px-6 pt-4">
+                  <PaneToggle
+                    side="left"
+                    open={navOpen}
+                    onToggle={toggleNav}
+                    className="-ml-1"
+                  />
+                  <div className="ml-auto">
+                    <PaneToggle
+                      side="right"
+                      open={contextOpen}
+                      onToggle={toggleContext}
+                      className="-mr-1"
+                    />
+                  </div>
+                </div>
+                <EmptyInbox simulatorReachable={simulatorReachable} />
+              </div>
+            )}
+          </div>
+        </ResizablePanel>
+
+        {contextOpen && (
+          <>
+            <ResizableHandle className="bg-transparent transition-colors hover:bg-border" />
+            <ResizablePanel defaultSize="24%" minSize="18%" maxSize="36%">
+              {selected ? (
+                <ContextPanel
+                  conversation={selected}
+                  onCompleteAction={completeAction}
+                  onTakeOverAction={takeOverAction}
+                />
+              ) : null}
+            </ResizablePanel>
+          </>
+        )}
+      </ResizablePanelGroup>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete chat?</DialogTitle>
+            <DialogDescription>
+              This permanently deletes{" "}
+              <span className="font-medium text-foreground">
+                {pendingDelete?.title}
+              </span>
+              , including its messages and case history. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={deleting} />}>
+              Cancel
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void confirmDeleteChat()}
+            >
+              Delete chat
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

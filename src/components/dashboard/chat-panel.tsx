@@ -1,14 +1,23 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 
+import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { ApprovalCard } from "@/components/dashboard/approval-card";
 import { CloseCard } from "@/components/dashboard/close-card";
 import { Composer } from "@/components/dashboard/composer";
 import { HandoverCard } from "@/components/dashboard/handover-card";
 import { MessageThread } from "@/components/dashboard/message-thread";
+import { usePendingAgentReply } from "@/hooks/use-pending-agent-reply";
+import { agentReplyOwedSince } from "@/lib/domain/actors";
 import type { Conversation, ConversationMode } from "@/lib/domain/types";
 
 interface ChatPanelProps {
@@ -23,6 +32,8 @@ interface ChatPanelProps {
   onDismissClose: () => void;
   /** "I've got it" on the handover card. */
   onAcknowledgeHandover: () => void;
+  /** Delete this conversation. */
+  onDeleteChat?: () => void;
   /** Sits before the title — the conversation-list toggle. */
   headerStart?: ReactNode;
   /** Sits at the far end of the header — the context-panel toggle. */
@@ -104,12 +115,18 @@ export function ChatPanel({
   onHandBack,
   onDismissClose,
   onAcknowledgeHandover,
+  onDeleteChat,
   headerStart,
   headerEnd,
 }: ChatPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [headerRef, headerHeight] = useOverlayHeight<HTMLDivElement>();
   const [pinnedRef, pinnedHeight] = useOverlayHeight<HTMLDivElement>();
+
+  // A reply is owed when the guest spoke last and the agent holds the
+  // conversation — see `agentReplyOwedSince`, which the list's blue dot reads
+  // too, so the dots here and the pulse there start and stop together.
+  const agentTyping = usePendingAgentReply(agentReplyOwedSince(conversation));
 
   // Follow the conversation. A message that arrives below the fold — the
   // operator's own reply most of all — may as well not have been sent.
@@ -128,7 +145,9 @@ export function ChatPanel({
     // dependencies because the approval card appearing or clearing changes the
     // padding, and so the distance to the bottom.
     viewport.scrollTop = viewport.scrollHeight;
-  }, [messageCount, photoCount, conversation.id, pinnedHeight, headerHeight]);
+    // agentTyping too: the dots are the reply's placeholder, and one below the
+    // fold says nothing.
+  }, [messageCount, photoCount, conversation.id, pinnedHeight, headerHeight, agentTyping]);
 
   return (
     <div
@@ -154,7 +173,10 @@ export function ChatPanel({
           }}
         >
           <div className={cn(STACK_WIDTH, "flex flex-col gap-4")}>
-            <MessageThread messages={conversation.messages} />
+            <MessageThread
+              messages={conversation.messages}
+              agentTyping={agentTyping}
+            />
           </div>
         </div>
       </ScrollArea>
@@ -199,8 +221,28 @@ export function ChatPanel({
           <h1 className="truncate text-sm leading-6 font-medium">
             {conversation.title}
           </h1>
-          {headerEnd && (
-            <div className="ml-auto flex items-center">{headerEnd}</div>
+          {(onDeleteChat || headerEnd) && (
+            <div className="ml-auto flex items-center gap-1">
+              {onDeleteChat && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={onDeleteChat}
+                        aria-label="Delete chat"
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>Delete chat</TooltipContent>
+                </Tooltip>
+              )}
+              {headerEnd}
+            </div>
           )}
         </header>
       </div>
@@ -234,9 +276,13 @@ export function ChatPanel({
                 />
               </div>
             )}
-          {/* Manual mode only, and never beside a pending approval — the
-              agent will not propose closing while something is still open. */}
-          {conversation.mode === "manual" && conversation.closeSuggestion && (
+          {/* The agent's "is this done?" shows in manual mode only, and never
+              beside a pending approval — the agent will not propose closing
+              while something is still open. The returning-guest question
+              shows in either mode: it is asked of a person whoever answers. */}
+          {conversation.closeSuggestion &&
+            (conversation.mode === "manual" ||
+              conversation.closeSuggestion.kind === "returning") && (
             <div className="pointer-events-auto">
               <CloseCard
                 suggestion={conversation.closeSuggestion}

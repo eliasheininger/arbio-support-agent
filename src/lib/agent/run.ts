@@ -16,11 +16,17 @@ import { randomUUID } from "node:crypto";
 
 import type { Content, Part } from "@google/genai";
 
-import { findReservationsByPhone } from "@/lib/arbio/queries";
 import type { Conversation } from "@/lib/conversations/types";
 
 import { record, summarise } from "./activity";
-import { finishToolStep, markProgress, startToolStep } from "./state";
+import { resolveConversationBooking } from "./booking";
+import {
+  caseRecordFor,
+  findOpenRequest,
+  finishToolStep,
+  markProgress,
+  startToolStep,
+} from "./state";
 import { callModel, geminiModel, openingContents } from "./gemini";
 import { describeToolCall, TOOLS_BY_NAME } from "./tools/registry";
 import {
@@ -72,10 +78,11 @@ export async function runAgentTurn(
   conversation: Conversation,
 ): Promise<AgentTurn> {
   const contents: Content[] = await openingContents(conversation);
-  // The flat is settled by the number they write from, before the model has
-  // said a word. Tools scope themselves to it, so it cannot wait for the model
-  // to think of calling find_booking.
-  const booking = findReservationsByPhone(conversation.waId)[0];
+  // The flat is settled by the number they write from (or a booking already
+  // verified in this conversation), before the model has said a word. Tools
+  // scope themselves to it, so it cannot wait for the model to think of
+  // calling find_booking.
+  const booking = resolveConversationBooking(conversation.id, conversation.waId);
   const context: ToolContext = {
     conversationId: conversation.id,
     waId: conversation.waId,
@@ -107,7 +114,10 @@ export async function runAgentTurn(
     });
 
   for (let step = 0; step < MAX_STEPS; step += 1) {
-    const response = await callModel(contents);
+    // Re-read every round: a request this turn has already made shows up.
+    const response = await callModel(contents, {
+      caseRecord: caseRecordFor(conversation.id),
+    });
     const calls = response.functionCalls ?? [];
     const text = response.text?.trim();
 
@@ -129,7 +139,7 @@ export async function runAgentTurn(
 
     const responseParts: Part[] = [];
 
-    for (const call of calls) {
+    for (const [index, call] of calls.entries()) {
       const name = call.name ?? "";
       const args = (call.args ?? {}) as Record<string, unknown>;
       const tool = TOOLS_BY_NAME.get(name);
@@ -189,6 +199,27 @@ export async function runAgentTurn(
       });
 
       if (outcome.kind === "needs_approval") {
+        // Already asked, or already being done: tell the model rather than
+        // stopping the turn on a second card. It can then answer the guest,
+        // or go on to what they actually asked this time.
+        const open = findOpenRequest(
+          conversation.id,
+          outcome.proposal.action,
+          outcome.proposal.subject,
+        );
+        if (open) {
+          const already =
+            open.kind === "pending"
+              ? `Already requested and still waiting for a person to decide (request ${open.approval.id}). Do not ask again.`
+              : `Already approved and under way: ${open.action.label}. Do not ask again.`;
+          toolCalls.push({ name, args, gate: "approval", output: { already } });
+          note("tool", name, { gate: "approval", args, summary: already });
+          responseParts.push({
+            functionResponse: { name, response: { result: { already } } },
+          });
+          continue;
+        }
+
         toolCalls.push({ name, args, gate: "approval" });
         note("tool", name, {
           gate: "approval",
@@ -199,7 +230,13 @@ export async function runAgentTurn(
         return {
           kind: "approval",
           proposal: outcome.proposal,
-          text,
+          text:
+            text ||
+            (await guestLineForApproval(contents, responseParts, calls, index, {
+              name,
+              proposal: outcome.proposal,
+              caseRecord: caseRecordFor(conversation.id),
+            })),
           model,
           toolCalls,
         };
@@ -240,7 +277,10 @@ export async function runAgentTurn(
   // Out of steps, but the turn has gathered plenty. Ask once more with the
   // tools taken away, so the model has to use what it has rather than keep
   // looking. Far better than a canned handover after real research.
-  const forced = await callModel(contents, { withTools: false });
+  const forced = await callModel(contents, {
+    withTools: false,
+    caseRecord: caseRecordFor(conversation.id),
+  });
   const forcedText = forced.text?.trim();
   if (forcedText) {
     note("turn", "answered without tools", {
@@ -259,4 +299,60 @@ export async function runAgentTurn(
     toolCalls,
     escalated: true,
   };
+}
+
+/**
+ * The message to the guest when the turn stops for an approval.
+ *
+ * The model usually calls the gated tool without writing anything, and the
+ * turn ends there — so the guest used to get one canned line, whatever they
+ * had asked, even when they were locked out in the cold. This asks once
+ * more, with tools taken away and the request on record, for a real reply:
+ * what happens next, an answer to anything else they asked, and no promise.
+ * Undefined if that fails too; the caller falls back to the canned line.
+ */
+async function guestLineForApproval(
+  contents: Content[],
+  answered: Part[],
+  calls: { name?: string }[],
+  index: number,
+  pending: { name: string; proposal: ApprovalProposal; caseRecord?: string },
+): Promise<string | undefined> {
+  const parts: Part[] = [
+    ...answered,
+    {
+      functionResponse: {
+        name: pending.name,
+        response: {
+          result: {
+            status:
+              "Sent to an Arbio colleague, who decides. Nothing is confirmed yet.",
+            request: pending.proposal.title,
+            urgent: Boolean(pending.proposal.urgent),
+          },
+        },
+      },
+    },
+    // Calls after the gated one in the same batch did not run. Every call
+    // needs an answer, or the request is malformed.
+    ...calls.slice(index + 1).map((call) => ({
+      functionResponse: {
+        name: call.name ?? "",
+        response: { result: "Not run: the turn paused for a decision." },
+      },
+    })),
+    {
+      text: "Now write your WhatsApp reply to the guest. Say plainly what you have asked the team for and that you will confirm once they decide — no time, cost or outcome promised. Answer anything else the guest asked in their last message. If they are stuck or unsafe right now, say what they can do meanwhile.",
+    },
+  ];
+  try {
+    const response = await callModel([...contents, { role: "user", parts }], {
+      withTools: false,
+      caseRecord: pending.caseRecord,
+    });
+    return response.text?.trim() || undefined;
+  } catch (error) {
+    console.error("[agent] could not write the approval reply:", error);
+    return undefined;
+  }
 }

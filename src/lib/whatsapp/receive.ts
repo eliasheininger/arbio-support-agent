@@ -6,6 +6,7 @@
 import { after } from "next/server";
 
 import { handleInboundMessage } from "@/lib/agent/inbound";
+import { maybeTitleConversation } from "@/lib/agent/titler";
 import { applyDeliveryStatus, recordInbound } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { transcribeIfVoice } from "@/lib/speech/transcribe";
@@ -49,7 +50,9 @@ export async function receive({
           conversation,
         })),
       );
+      const touched = new Set<string>();
       for (const { message, conversation } of readable) {
+        touched.add(conversation.id);
         try {
           await handleInboundMessage(message, conversation);
         } catch (cause) {
@@ -57,6 +60,8 @@ export async function receive({
           console.error(`[whatsapp:webhook] agent turn failed for ${message.id}:`, cause);
         }
       }
+      // Title untitled threads once the reply is out, so it never delays the guest.
+      for (const id of touched) await maybeTitleConversation(id);
     });
   }
 

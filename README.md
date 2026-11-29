@@ -39,7 +39,7 @@ chasing vendors across channels.
 
 ```
    Tenant                  Agent                     Operations
-  (WhatsApp)        (Gemini + 21 tools)             (Dashboard)
+  (WhatsApp)        (Gemini + 23 tools)             (Dashboard)
       │                     │                            │
       │ "boiler shows F.28" │                            │
       │  + photo / voice    │                            │
@@ -197,16 +197,17 @@ still in progress. A booked plumber is not a repaired sink.
 
 ## What's built
 
-### The agent: 21 tools, 15 auto and 6 gated
+### The agent: 23 tools, 17 auto and 6 gated
 
-**Reading (`auto`)** — `find_booking`, `load_playbook` (12 Arbio playbooks,
+**Reading (`auto`)** — `find_booking`, `verify_booking` (binds a booking when
+the guest writes from an unknown number), `load_playbook` (12 Arbio playbooks,
 loaded on demand), `get_apartment` (unit → building → property → city
 inheritance), `get_building`, `search_knowledge`, `search_ops_emails` (notices
 about the guest's own house only), `search_web`, `check_availability`,
 `get_scheduled_work`, `get_lock_status`, `find_team_or_vendor`.
 
-**Internal and reversible (`auto`)** — `raise_job`, `escalate_to_human`,
-`close_case`, `update_progress`.
+**Internal and reversible (`auto`)** — `raise_job`, `withdraw_request`,
+`escalate_to_human`, `close_case`, `update_progress`.
 
 **Consequential (`approval`, gated in code)** — `dispatch_vendor`,
 `offer_compensation` (threshold `COMPENSATION_AUTO_LIMIT_EUR`, default `0`, so
@@ -222,7 +223,7 @@ case closure.
 
 ### Verification
 
-`npm test` runs 149 tests covering the security invariants, the gating and
+`npm test` runs 219 tests covering the security invariants, the gating and
 handover rules, dataset compliance, redaction and case progress. CI runs lint,
 tests and build on every pull request.
 
@@ -254,7 +255,7 @@ crashing, which is a deliberate consequence of the decisions above:
 | `GRADIUM_API_KEY` | Voice-note transcription | Voice notes are flagged for an operator |
 | `TAVILY_API_KEY` | Live `search_web` | The tool reports itself as unconfigured |
 | `WHATSAPP_*` / `VONAGE_*` | A live WhatsApp number | Mock transport plus `/simulator` |
-| `DASHBOARD_PASSWORD` | Operator auth (**required** in production) | Open in dev; fails closed with 503 in production |
+| `DASHBOARD_PASSWORD` | Operator auth — typed on `/login`, or sent as `Authorization: Bearer` by scripts (**required** in production) | Open in dev; fails closed in production |
 | `COMPENSATION_AUTO_LIMIT_EUR` | Auto-approved compensation below the limit | `0` — everything goes to a human |
 
 ### Scripts
@@ -283,7 +284,7 @@ crashing, which is a deliberate consequence of the decisions above:
 | Live web search | **Tavily** Search API |
 | WhatsApp transport | **Meta Cloud API**, **Vonage Messages API**, or mock + `/simulator` |
 | Database & storage | **Supabase** (Postgres 17, Storage for chat photos) |
-| Operator auth | Fail-closed Basic / Bearer proxy (`src/proxy.ts`) |
+| Operator auth | Fail-closed session proxy (`src/proxy.ts`) — `/login` for people, Bearer for scripts |
 
 ## Project structure
 
@@ -291,6 +292,7 @@ crashing, which is a deliberate consequence of the decisions above:
 src/
   app/
     page.tsx              # Three-pane operator dashboard
+    login/                # Operator sign-in
     simulator/            # WhatsApp phone simulator + raw payload inspector
     api/
       whatsapp/           # Meta & Vonage inbound webhooks + outbound send
@@ -302,6 +304,7 @@ src/
   components/dashboard/   # Workspace, chat, approval/handover/close cards
   lib/
     agent/                # Prompt, Gemini client, tool loop, registry, case state
+    auth/                 # Operator session
     arbio/                # Dataset loader + allow-listed queries + redaction
     conversations/        # Postgres + in-memory conversation store
     search/ speech/ storage/

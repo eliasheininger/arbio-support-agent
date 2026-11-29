@@ -138,6 +138,8 @@ export interface Unit {
 
 export interface Reservation {
   resourceId: string;
+  externalId?: string;
+  channelReservationId?: string;
   unitResourceId: string;
   listingName?: string;
   lifecycleState?: string;
@@ -150,6 +152,8 @@ export interface Reservation {
   totalPaid?: number;
   pricing?: { extras?: { name?: string; status?: string }[] };
   guest?: {
+    firstName?: string;
+    lastName?: string;
     fullName?: string;
     email?: string;
     phone?: string | null;

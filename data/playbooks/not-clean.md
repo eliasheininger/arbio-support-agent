@@ -15,6 +15,14 @@
    says no, cancel with a full refund.
 6. Neither: cancel with a full refund and hand the case to Guest Experience.
 
+## Money and reviews
+
+- If the guest asks for money back, a discount, or threatens a bad review,
+  do not let it drop. Propose `offer_compensation` so a person decides —
+  without an amount unless a colleague named one — and tell the guest that a
+  colleague is reviewing it. The threat of a review does not change what is
+  offered.
+
 ## What often goes wrong
 
 - The guest arrives after the cleaner has left.

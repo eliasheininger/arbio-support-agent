@@ -73,6 +73,9 @@ interface Row {
 function toState(row: Row): AgentState {
   const rest = (row.state ?? {}) as Partial<AgentState>;
   return {
+    title: rest.title,
+    verifiedBooking: rest.verifiedBooking,
+    verificationFailures: rest.verificationFailures,
     approvals: rest.approvals ?? [],
     actions: rest.actions ?? [],
     events: rest.events ?? [],
@@ -89,29 +92,39 @@ function toState(row: Row): AgentState {
 }
 
 /**
- * Every case the database knows about.
+ * The cases written since `since` (an `updated_at` from a previous read), or
+ * every case when it is undefined, with the newest `updated_at` seen.
  *
- * Returns an empty map when there is no database or no table, which is what
- * makes the caller's "hydrate once, then carry on" work in both worlds.
+ * Any process can write a case — a dashboard on a laptop, the webhook on
+ * Vercel, a colleague's dev server on the same database — so loading once at
+ * start leaves each one serving its own frozen copy. This is what the cache
+ * reads to catch up: only the rows that moved, so it is cheap to ask often.
  */
-export async function loadAllCaseState(): Promise<Map<string, AgentState>> {
-  const loaded = new Map<string, AgentState>();
-  if (!enabled()) return loaded;
+export async function loadCaseStateChangedSince(
+  since: Date | undefined,
+): Promise<{ states: Map<string, AgentState>; latest: Date | undefined }> {
+  const states = new Map<string, AgentState>();
+  if (!enabled()) return { states, latest: since };
 
   try {
-    const rows = await db()<Row[]>`
-      select conversation_id, mode, closed_at, state from public.case_state
+    const sql = db();
+    const rows = await sql<(Row & { updated_at: Date })[]>`
+      select conversation_id, mode, closed_at, state, updated_at
+      from public.case_state
+      ${since ? sql`where updated_at > ${since}` : sql``}
     `;
-    for (const row of rows) loaded.set(row.conversation_id, toState(row));
+    let latest = since;
+    for (const row of rows) {
+      states.set(row.conversation_id, toState(row));
+      if (!latest || row.updated_at > latest) latest = row.updated_at;
+    }
+    return { states, latest };
   } catch (error) {
     if (!unavailable(error)) {
-      // A real fault. The agent still works from memory, so this is logged
-      // rather than thrown — a database that is briefly unreachable should
-      // not stop a tenant getting an answer.
-      console.error("[case-state] could not load", error);
+      console.error("[case-state] could not refresh", error);
     }
+    return { states, latest: since };
   }
-  return loaded;
 }
 
 /** Write one case back. Fire-and-forget: callers do not wait on durability. */
@@ -145,6 +158,21 @@ export async function saveCaseState(
   } catch (error) {
     if (!unavailable(error)) {
       console.error(`[case-state] could not save ${conversationId}`, error);
+    }
+  }
+}
+
+/** Remove one case's stored state. */
+export async function deleteCaseState(conversationId: string): Promise<void> {
+  if (!enabled()) return;
+
+  try {
+    await db()`
+      delete from public.case_state where conversation_id = ${conversationId}
+    `;
+  } catch (error) {
+    if (!unavailable(error)) {
+      console.error(`[case-state] could not delete ${conversationId}`, error);
     }
   }
 }

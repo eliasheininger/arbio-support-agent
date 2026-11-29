@@ -60,9 +60,9 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   }
 
-  // The dashboard falls back to seeded conversations when the store is empty,
-  // and those ids belong to nothing. Refusing them beats quietly minting agent
-  // state for a case that does not exist.
+  // The dashboard polls, so it can post an id the store has since dropped —
+  // after a reset, say. Refusing it beats quietly minting agent state for a
+  // case that does not exist.
   if (!(await getConversation(conversationId))) {
     return Response.json({ error: "no such conversation" }, { status: 404 });
   }

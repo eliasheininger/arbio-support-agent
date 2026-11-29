@@ -66,6 +66,15 @@ export function recentActivity(limit = 60): ActivityEntry[] {
   return log().slice(-limit).reverse();
 }
 
+export function clearActivityForConversation(conversationId: string): void {
+  const entries = log();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].conversationId === conversationId) {
+      entries.splice(i, 1);
+    }
+  }
+}
+
 export function clearActivity(): void {
   log().length = 0;
 }

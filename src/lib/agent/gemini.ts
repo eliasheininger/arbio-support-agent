@@ -204,13 +204,50 @@ function geminiFunctionDeclarations(): FunctionDeclaration[] {
  */
 export async function callModel(
   contents: Content[],
-  { withTools = true }: { withTools?: boolean } = {},
+  {
+    withTools = true,
+    caseRecord,
+  }: {
+    withTools?: boolean;
+    /**
+     * What is already open or decided on the case, from `caseRecordFor`.
+     * Server-written, so it goes in the instructions rather than among the
+     * guest's words, where it could be mistaken for — or imitated by — them.
+     */
+    caseRecord?: string;
+  } = {},
+): Promise<GenerateContentResponse> {
+  // One retry for a call that timed out or hit a passing server error: under
+  // load a single call can run past the limit, and the guest then got the
+  // "agent not available" fallback for what was only a slow answer. Not for
+  // anything else — a 402 for spent credit will not mend in a second.
+  try {
+    return await generate(contents, withTools, caseRecord);
+  } catch (error) {
+    if (!retryable(error)) throw error;
+    console.warn("[agent] model call failed once, retrying:", String(error).slice(0, 120));
+    return generate(contents, withTools, caseRecord);
+  }
+}
+
+function retryable(error: unknown): boolean {
+  if (error instanceof Error && error.name === "AbortError") return true;
+  const status = (error as { status?: number } | null)?.status;
+  return status === 429 || status === 500 || status === 503;
+}
+
+function generate(
+  contents: Content[],
+  withTools: boolean,
+  caseRecord: string | undefined,
 ): Promise<GenerateContentResponse> {
   return getClient().models.generateContent({
     model: geminiModel(),
     contents,
     config: {
-      systemInstruction: SYSTEM_PROMPT,
+      systemInstruction: caseRecord
+        ? `${SYSTEM_PROMPT}\n\nAlready on this case (from Arbio's records, not from the guest). Do not ask for any of this again; build on it:\n${caseRecord}`
+        : SYSTEM_PROMPT,
       temperature: 0.4,
       maxOutputTokens: 1024,
       // A support reply needs little reasoning, and the tenant is waiting.
@@ -223,6 +260,49 @@ export async function callModel(
         : undefined,
     },
   });
+}
+
+/** Nobody is waiting on these, so they may take longer than a guest reply. */
+const BACKGROUND_TIMEOUT_MS = 60_000;
+
+export interface StructuredCall {
+  systemInstruction: string;
+  messages: { role: "user" | "model"; text: string }[];
+  responseSchema: Schema;
+  thinkingLevel?: ThinkingLevel;
+  maxOutputTokens?: number;
+}
+
+/**
+ * One background call that answers with JSON, used by the conversation titler.
+ */
+export async function callStructuredJsonModel(
+  call: StructuredCall,
+): Promise<string> {
+  const response = await getClient().models.generateContent({
+    model: geminiModel(),
+    contents: call.messages.map(({ role, text }) => ({
+      role,
+      parts: [{ text }],
+    })),
+    config: {
+      systemInstruction: call.systemInstruction,
+      temperature: 0.2,
+      maxOutputTokens: call.maxOutputTokens ?? 1024,
+      thinkingConfig: {
+        thinkingLevel: call.thinkingLevel ?? ThinkingLevel.LOW,
+      },
+      responseMimeType: "application/json",
+      responseSchema: call.responseSchema,
+      abortSignal: AbortSignal.timeout(BACKGROUND_TIMEOUT_MS),
+    },
+  });
+  const text = response.text?.trim();
+  if (!text) {
+    const reason = response.candidates?.[0]?.finishReason ?? "no candidates";
+    throw new Error(`Gemini returned no text (${reason})`);
+  }
+  return text;
 }
 
 /**

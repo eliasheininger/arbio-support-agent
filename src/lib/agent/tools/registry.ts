@@ -12,35 +12,49 @@
 import { snapshotNow } from "@/lib/arbio/data";
 import {
   checkAvailability,
+  getReservation,
   earlyCheckInReady,
-  findPeople,
-  findReservationsByPhone,
   getJobsForUnit,
   getLocksForUnit,
-  getPersonContact,
   getPropertyForUnit,
+  getRegisteredPhoneForReservation,
   getUnit,
+  listPeople,
+  listVendors,
+  resolvePerson,
   searchKnowledge,
   searchOpsEmails,
+  verifyReservationByBookingAndName,
 } from "@/lib/arbio/queries";
+import { redactText } from "@/lib/arbio/redact";
+import { getConversationByWaId } from "@/lib/conversations/store";
 import {
   searchWeb,
   tavilyConfigured,
   type SearchTopic,
 } from "@/lib/search/tavily";
 
+import { resolveConversationBookings } from "../booking";
 import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
 import {
   advancePhase,
   closeCase,
+  flagForAttention,
+  getAgentState,
   getMode,
+  isVerificationLocked,
   PHASE_TITLE_MAX,
+  recordEvent,
   recordHandover,
+  recordVerificationFailure,
+  recordVerifiedBooking,
   suggestClose,
+  withdrawApproval,
 } from "../state";
 import {
   asNumber,
   asString,
+  CLOSE_REFUSED_TITLE,
   PROGRESS_TOOL,
   type ToolContext,
   type ToolDefinition,
@@ -99,13 +113,6 @@ function anArticle(trade: string): string {
   return `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
 }
 
-function contactFor(
-  name: string,
-  channel: "phone" | "email",
-): string | undefined {
-  return getPersonContact(name, channel);
-}
-
 /**
  * Resolves which unit a read tool may inspect.
  *
@@ -128,10 +135,11 @@ function authorizedUnitId(
     return { ok: true, unitId: requested };
   }
 
-  if (context.waId) {
-    const allowed = findReservationsByPhone(context.waId).some(
-      (reservation) => reservation.unitId === requested,
-    );
+  if (context.waId || context.conversationId) {
+    const allowed = resolveConversationBookings(
+      context.conversationId,
+      context.waId,
+    ).bookings.some((reservation) => reservation.unitId === requested);
     if (allowed) return { ok: true, unitId: requested };
   }
 
@@ -148,7 +156,7 @@ function authorizedUnitId(
 const findBooking: ToolDefinition = {
   name: "find_booking",
   description:
-    "Find the guest's booking from the WhatsApp number they are writing from. Call this first for almost anything: it tells you who they are, which apartment they are in, and whether they are staying now, arriving later, or already left. Returns more than one booking if the guest has stayed before.",
+    "Find the guest's booking from the WhatsApp number they are writing from (or from a booking already verified in this conversation). Call this first for almost anything: it tells you who they are, which apartment they are in, and whether they are staying now, arriving later, or already left. Returns more than one booking if the guest has stayed before.",
   gate: "auto",
   parameters: { type: "object", properties: {} },
   describe(_args, outcome) {
@@ -174,15 +182,177 @@ const findBooking: ToolDefinition = {
     };
   },
   execute(_args, context) {
-    const matches = findReservationsByPhone(context.waId);
-    return result(
-      matches.length > 0
-        ? { bookings: matches }
-        : {
-            bookings: [],
-            note: "No booking matches this number. Ask the guest for their apartment or address, or the name the booking is under.",
-          },
+    const { bookings, verifiedFromAlternatePhone } =
+      resolveConversationBookings(context.conversationId, context.waId);
+    if (bookings.length > 0) {
+      return result(
+        verifiedFromAlternatePhone
+          ? { bookings, verifiedFromAlternatePhone: true }
+          : { bookings },
+      );
+    }
+    return result({
+      bookings: [],
+      note: "No booking matches this phone number. Ask the guest for their booking number (confirmation code) and full name, then call verify_booking. Do not share apartment or booking details until verified.",
+    });
+  },
+};
+
+const verifyBooking: ToolDefinition = {
+  name: "verify_booking",
+  description:
+    "Verify a guest who is messaging from an unrecognized phone number (for example, a friend's phone or a dead battery) using their booking number and full name. Once verified, binds the booking to this conversation and returns any recent messages from their registered phone's thread so you can pick up where they left off.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      bookingId: {
+        type: "string",
+        description:
+          "The booking / confirmation number the guest gave (Airbnb code, Booking.com number, external ID, or Arbio reservation ID).",
+      },
+      fullName: {
+        type: "string",
+        description: "The guest's full name (first and last name) on the booking.",
+      },
+    },
+    required: ["bookingId", "fullName"],
+  },
+  describe(_args, outcome) {
+    const out = outputRecord(outcome);
+    let description: string | undefined;
+    if (out) {
+      if (out.verified === true) {
+        const booking = out.booking as
+          | { guestName?: string; listingName?: string }
+          | undefined;
+        description =
+          [booking?.guestName, booking?.listingName]
+            .filter(Boolean)
+            .join(" · ") || "Verified";
+      } else if (out.locked === true) {
+        description = "Locked after repeated failed attempts";
+      } else {
+        description = "Booking number and full name did not match";
+      }
+    }
+    return {
+      runningTitle: "Verifying guest booking",
+      doneTitle: "Verified guest booking",
+      description,
+    };
+  },
+  async execute(args, context) {
+    if (isVerificationLocked(context.conversationId)) {
+      return result({
+        verified: false,
+        locked: true,
+        error:
+          "Too many failed verification attempts in this conversation. Escalate to a human colleague so they can verify the guest manually.",
+      });
+    }
+
+    const bookingId = asString(args.bookingId);
+    const fullName = asString(args.fullName);
+    if (!bookingId || !fullName) {
+      return result({
+        verified: false,
+        error:
+          "Both bookingId and fullName are required to verify a booking from an unrecognized number.",
+      });
+    }
+
+    const match = verifyReservationByBookingAndName(bookingId, fullName);
+    if (!match) {
+      const failure = recordVerificationFailure(context.conversationId);
+      if (failure.locked) {
+        flagForAttention(
+          context.conversationId,
+          "Repeated failed booking verification attempts",
+        );
+        return result({
+          verified: false,
+          locked: true,
+          remainingAttempts: 0,
+          error:
+            "Booking number and full name did not match. Verification is now locked after too many attempts — escalate to a human colleague.",
+        });
+      }
+      return result({
+        verified: false,
+        remainingAttempts: failure.remaining,
+        note: "Booking number and full name did not match any reservation. Ask the guest to double-check both and try again.",
+      });
+    }
+
+    recordVerifiedBooking(context.conversationId, {
+      reservationId: match.reservationId,
+      unitId: match.unitId,
+    });
+    // Bind immediately so subsequent tool calls in the same turn can inspect
+    // the guest's apartment without waiting for a second message.
+    context.reservationId = match.reservationId;
+    context.unitId = match.unitId;
+
+    recordEvent(context.conversationId, {
+      type: "note",
+      summary: `Verified booking ${match.reservationId}${match.guestName ? ` (${match.guestName})` : ""} from an unrecognized phone number`,
+      source: "System",
+    });
+
+    // If the guest already had an active conversation from their registered
+    // phone, surface a compact redacted summary so they can pick up seamlessly.
+    let priorConversation:
+      | {
+          currentStage?: string;
+          openApprovals: string[];
+          activeActions: string[];
+          recentMessages: { author: string; text: string }[];
+        }
+      | undefined;
+
+    const registeredPhone = getRegisteredPhoneForReservation(
+      match.reservationId,
     );
+    if (registeredPhone && registeredPhone !== context.waId) {
+      const prior = await getConversationByWaId(registeredPhone);
+      if (prior && prior.id !== context.conversationId) {
+        const priorState = getAgentState(prior.id);
+        const recentMessages = prior.messages
+          .filter((m) => m.text && m.text.trim().length > 0)
+          .slice(-8)
+          .map((m) => ({
+            author: m.direction === "inbound" ? "guest" : m.author,
+            text: redactText(m.text ?? "", { contacts: true }).slice(0, 400),
+          }));
+        const openPhase = priorState.phases.find((p) => p.status === "open");
+        const openApprovals = priorState.approvals
+          .filter((a) => a.status === "pending")
+          .map((a) => a.title);
+        const activeActions = priorState.actions
+          .filter((a) => a.status === "in_progress")
+          .map((a) => a.guestLine ?? a.label);
+
+        if (
+          recentMessages.length > 0 ||
+          openApprovals.length > 0 ||
+          activeActions.length > 0
+        ) {
+          priorConversation = {
+            currentStage: openPhase?.title,
+            openApprovals,
+            activeActions,
+            recentMessages,
+          };
+        }
+      }
+    }
+
+    return result({
+      verified: true,
+      booking: match,
+      ...(priorConversation ? { priorConversation } : {}),
+    });
   },
 };
 
@@ -501,44 +671,59 @@ const getLockStatus: ToolDefinition = {
 const findTeam: ToolDefinition = {
   name: "find_team_or_vendor",
   description:
-    "Look up an Arbio team, a cleaning partner, a technician or an owner, with what they do and when they are reachable. Use it to work out who should handle something and whether they are available right now.",
+    "Return the full directory of Arbio's contracted vendors (technicians, cleaning partners), internal teams, field ops staff, and owners, with each entry's id, city/area, specialty, availability, and contact channels — plus the apartment's city/area when known. Use this to select a vendor in the apartment's area before calling dispatch_vendor.",
   gate: "auto",
   parameters: {
     type: "object",
     properties: {
       query: {
         type: "string",
-        description: "e.g. 'plumber', 'cleaning', 'property management'.",
+        description:
+          "Optional note of what you are looking for (e.g. 'plumber', 'cleaning'). The full vendor and team list is always returned so nothing is missed.",
       },
     },
-    required: ["query"],
   },
   describe(args, outcome) {
     const query = asString(args.query);
     const out = outputRecord(outcome);
-    const matches = Array.isArray(out?.people)
-      ? (out.people as { name?: string }[])
-      : undefined;
+    const vendors = Array.isArray(out?.vendors) ? out.vendors : undefined;
+    const area =
+      out?.apartmentArea && typeof out.apartmentArea === "object"
+        ? (out.apartmentArea as { city?: string })
+        : undefined;
     let description = query ? `"${query}"` : undefined;
-    if (matches) {
-      if (matches.length === 0) {
-        description = query ? `"${query}" · no match` : "No match";
-      } else {
-        const first = matches[0].name ?? plural(matches.length, "contact");
-        const suffix = matches.length > 1 ? ` (+${matches.length - 1} more)` : "";
-        description = `${first}${suffix}`;
-      }
+    if (vendors) {
+      description = [
+        plural(vendors.length, "vendor"),
+        area?.city,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     }
     return {
-      runningTitle: "Looking up team or vendor",
-      doneTitle: "Looked up team or vendor",
+      runningTitle: "Loading vendors & teams",
+      doneTitle: "Loaded vendors & teams",
       description,
     };
   },
-  execute(args) {
-    const query = asString(args.query);
-    if (!query) return result({ error: "query is required" });
-    return result({ people: findPeople(query) });
+  execute(_args, context) {
+    const property = context.unitId
+      ? getPropertyForUnit(context.unitId)
+      : undefined;
+    const vendors = listVendors();
+    const vendorIds = new Set(vendors.map((v) => v.id));
+    const teamsAndStaff = listPeople().filter((p) => !vendorIds.has(p.id));
+    return result({
+      apartmentArea: property
+        ? {
+            city: property.city,
+            country: property.country,
+            address: property.address,
+          }
+        : undefined,
+      vendors,
+      teamsAndStaff,
+    });
   },
 };
 
@@ -755,10 +940,84 @@ const raiseJob: ToolDefinition = {
   },
 };
 
+const withdrawRequest: ToolDefinition = {
+  name: "withdraw_request",
+  description:
+    "Take back a request on this case that the guest no longer needs — they say the leak stopped, they found the key, they no longer want the late check-out. Use the id from the case record. A request still waiting for a decision is withdrawn at once, since nothing has gone out. One already approved and under way cannot be stopped by you: this tells a person to stop it. Never tell the guest something is cancelled until this has run.",
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      id: {
+        type: "string",
+        description: "The Request or Action id from the case record.",
+      },
+      reason: {
+        type: "string",
+        description: "Why it is no longer needed, in the guest's terms.",
+      },
+    },
+    required: ["id", "reason"],
+  },
+  describe(args, outcome) {
+    const out = outputRecord(outcome);
+    return {
+      runningTitle: "Withdrawing request",
+      doneTitle:
+        out?.status === "withdrawn"
+          ? "Withdrew request"
+          : out?.status === "person_asked_to_stop"
+            ? "Asked a person to stop it"
+            : "Tried to withdraw request",
+      description: asString(args.reason) || undefined,
+    };
+  },
+  execute(args, context) {
+    const id = asString(args.id);
+    const reason = asString(args.reason, "No longer needed");
+    const state = getAgentState(context.conversationId);
+
+    if (state.approvals.some((approval) => approval.id === id)) {
+      const withdrawn = withdrawApproval(context.conversationId, id, reason);
+      return result(
+        withdrawn
+          ? {
+              status: "withdrawn",
+              tellGuest:
+                "The request is cancelled; nobody was sent and nothing was charged.",
+            }
+          : {
+              error:
+                "That request was already decided, so it cannot be withdrawn. If it was approved, use the Action id instead.",
+            },
+      );
+    }
+
+    const action = state.actions.find((candidate) => candidate.id === id);
+    if (action && action.status === "in_progress") {
+      // Approved work may already have reached a vendor. Only a person can
+      // call it off, so this puts it on their desk rather than pretending.
+      flagForAttention(
+        context.conversationId,
+        `Stop "${action.label}": ${reason}`,
+      );
+      return result({
+        status: "person_asked_to_stop",
+        tellGuest:
+          "A colleague has been asked to call it off. Do not say it is cancelled yet.",
+      });
+    }
+    if (action) {
+      return result({ error: `That action is already ${action.status}.` });
+    }
+    return result({ error: `No request or action with id ${id} on this case.` });
+  },
+};
+
 const escalate: ToolDefinition = {
   name: "escalate_to_human",
   description:
-    "Hand the conversation to a person and stop answering. Use it for anything dangerous (gas, smoke, fire, flooding, electrical faults, a break-in, an injury, a child locked in), anything legal or about a complaint against Arbio, and whenever you are out of your depth. Say to the guest that a colleague is taking over. This is never the wrong call.",
+    "Hand the conversation to a person and stop answering it yourself. Use it for anything dangerous (gas, smoke, fire, flooding, electrical faults, a break-in, an injury, a child locked in), anything legal or about a complaint against Arbio, when the guest insists on a person, and whenever you are genuinely out of your depth. Say to the guest that a colleague is taking over. Not for a question you have answered from a house rule or the knowledge base — a no-pets rule, parking, check-in times: answer it and keep the conversation, and only hand over if the guest then asks for an exception. Not for a fault, a cleaning problem or a missing item that raise_job or a gated tool covers: use those and stay with the guest. Handing over takes the agent off the conversation, so a needless one leaves the guest waiting for a person.",
   gate: "auto",
   parameters: {
     type: "object",
@@ -835,7 +1094,7 @@ const closeTheCase: ToolDefinition = {
       if (out.asked === true) {
         doneTitle = "Suggested closing ticket";
       } else if (out.closed === false) {
-        doneTitle = "Could not close ticket";
+        doneTitle = CLOSE_REFUSED_TITLE;
         if (typeof out.why === "string") description = capitalize(out.why);
       }
     }
@@ -936,10 +1195,37 @@ const updateProgress: ToolDefinition = {
 /* Acting — gated. These never run; they ask.                                 */
 /* -------------------------------------------------------------------------- */
 
+function buildDispatchVendorDescription(): string {
+  const vendors = listVendors();
+  const vendorLines = vendors.map((v) => {
+    const meta = [
+      v.city,
+      v.description,
+      typeof v.availability === "string"
+        ? `Availability: ${v.availability}`
+        : undefined,
+      v.contactChannels.length > 0
+        ? `Channels: ${v.contactChannels.join(", ")}`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(" | ");
+    return `- id="${v.id}" name="${v.name ?? v.id}" (${meta})`;
+  });
+
+  return [
+    "Ask to send a technician, plumber, electrician, cleaner, or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried. Calling this IS how you put the decision to Property Management — the approval is their review, and it is the only way a visit can ever be arranged. So when a confirmed fault needs somebody on site, call it. Do not stop at raising a job, and never tell the guest that arranging a visit is not something you can do. Not promising a time is different from not asking.",
+    "",
+    "Select the vendor from the list below whose city/area matches the apartment's city and whose specialty fits the trade, and pass both vendorId and vendorName. Only omit vendorId/vendorName if no listed vendor covers that trade in the apartment's area (for example, a locksmith).",
+    ...vendorLines,
+  ].join("\n");
+}
+
 const dispatchVendor: ToolDefinition = {
   name: "dispatch_vendor",
-  description:
-    "Ask to send a technician, plumber, electrician or locksmith to the apartment. Costs money and sends a person out, so a human approves it. Try to solve the problem remotely first and say what you tried. Calling this IS how you put the decision to Property Management — the approval is their review, and it is the only way a visit can ever be arranged. So when a confirmed fault needs somebody on site, call it. Do not stop at raising a job, and never tell the guest that arranging a visit is not something you can do. Not promising a time is different from not asking.",
+  get description() {
+    return buildDispatchVendorDescription();
+  },
   gate: "approval",
   parameters: {
     type: "object",
@@ -959,9 +1245,15 @@ const dispatchVendor: ToolDefinition = {
         description:
           "How to reach them, and it decides who does the work. A call usually gets an answer the same day, but a person has to make it. An email the agent sends itself, and the reply may not come until the next working day. Choose phone when the guest cannot wait.",
       },
+      vendorId: {
+        type: "string",
+        description:
+          "Exact id of the selected vendor from the vendor list (matching the apartment's area and trade). Omit only if no listed vendor covers this trade/area.",
+      },
       vendorName: {
         type: "string",
-        description: "If find_team_or_vendor named one.",
+        description:
+          "Exact name of the selected vendor from the vendor list. Omit only if no listed vendor covers this trade/area.",
       },
       estimatedCost: {
         type: "string",
@@ -972,21 +1264,31 @@ const dispatchVendor: ToolDefinition = {
   },
   describe(args) {
     const trade = asString(args.trade, "technician");
+    const vendorId = asString(args.vendorId);
     const vendorName = asString(args.vendorName);
+    const resolvedName =
+      vendorName || (vendorId ? resolvePerson({ id: vendorId })?.name : undefined);
     const channel = args.channel === "email" ? "Email" : "Call";
     return {
       runningTitle: "Requesting vendor dispatch",
       doneTitle: "Requested vendor dispatch",
-      description: [`${channel} ${trade.toLowerCase()}`, vendorName]
+      description: [`${channel} ${trade.toLowerCase()}`, resolvedName]
         .filter(Boolean)
         .join(" · "),
     };
   },
   execute(args) {
     const trade = asString(args.trade, "Technician");
+    const vendorId = asString(args.vendorId);
     const vendorName = asString(args.vendorName);
     const channel = args.channel === "email" ? "email" : "phone";
-    const contact = vendorName ? contactFor(vendorName, channel) : undefined;
+    const vendor = resolvePerson({ id: vendorId, name: vendorName });
+    const resolvedName = vendor?.name ?? vendorName;
+    const contact = vendor
+      ? channel === "email"
+        ? vendor.email
+        : vendor.phone
+      : undefined;
 
     return {
       kind: "needs_approval",
@@ -998,10 +1300,13 @@ const dispatchVendor: ToolDefinition = {
             ? `Someone needs to call ${anArticle(trade)}`
             : `Agent wants to email ${anArticle(trade)}`,
         rationale: asString(args.reason),
+        urgent: args.urgency === "urgent",
         channel,
         party: {
-          name: vendorName || trade,
-          detail: vendorName ? trade : "No vendor chosen yet",
+          name: resolvedName || trade,
+          detail: resolvedName
+            ? [trade, vendor?.city].filter(Boolean).join(" · ")
+            : "No vendor chosen yet",
           contact,
         },
         facts: [
@@ -1110,7 +1415,7 @@ const offerCompensation: ToolDefinition = {
 const requestAccessCode: ToolDefinition = {
   name: "request_access_code",
   description:
-    "Ask to send the guest a door code, key box code or the Wi-Fi password. Always a human decision, because anyone can claim to be the guest over WhatsApp. Never guess or repeat a code from memory — you are not given them.",
+    "Ask to send the guest a door code, key box code or the Wi-Fi password. Always a human decision, because anyone can claim to be the guest over WhatsApp. Never guess or repeat a code from memory — you are not given them. Only when the guest is missing the code or password: a Wi-Fi that is down for a guest who already has the password is a fault, not an access question — raise_job or dispatch_vendor for it instead.",
   gate: "approval",
   parameters: {
     type: "object",
@@ -1122,6 +1427,11 @@ const requestAccessCode: ToolDefinition = {
       reason: {
         type: "string",
         description: "Why the guest needs it and what was already tried.",
+      },
+      urgent: {
+        type: "boolean",
+        description:
+          "True when the guest is shut out right now — standing outside, at night, with children, in the cold. It tells the operator this cannot wait in the queue.",
       },
     },
     required: ["what", "reason"],
@@ -1138,8 +1448,12 @@ const requestAccessCode: ToolDefinition = {
       description: label,
     };
   },
-  execute(args) {
+  execute(args, context) {
     const what = asString(args.what, "door_code").replace(/_/g, " ");
+    const fromOtherPhone = resolveConversationBookings(
+      context.conversationId,
+      context.waId,
+    ).verifiedFromAlternatePhone;
     return {
       kind: "needs_approval",
       proposal: {
@@ -1147,12 +1461,31 @@ const requestAccessCode: ToolDefinition = {
         subject: what,
         title: `Agent wants to send the ${what}`,
         rationale: asString(args.reason),
+        urgent: args.urgent === true,
         facts: [
           { label: "Requested", value: what },
-          {
-            label: "Identity checked",
-            value: "No — approve only if you are satisfied who this is",
-          },
+          // A guest verified from another phone gets the code sent to that
+          // phone, not the one on the booking. The operator has to know that
+          // before saying yes: the check proves someone knows the booking
+          // number and the name, which is less than holding the phone.
+          ...(fromOtherPhone
+            ? [
+                {
+                  label: "Writing from",
+                  value: "A number not on the booking",
+                },
+                {
+                  label: "Identity checked",
+                  value:
+                    "Booking number and full name only — approve only if you are satisfied who this is",
+                },
+              ]
+            : [
+                {
+                  label: "Identity checked",
+                  value: "No — approve only if you are satisfied who this is",
+                },
+              ]),
         ],
       },
     };
@@ -1228,6 +1561,11 @@ const changeBooking: ToolDefinition = {
         type: "string",
         description: "e.g. 'until 14:00' or '2 extra nights'.",
       },
+      newCheckOutDate: {
+        type: "string",
+        description:
+          "For extend_stay: the new check-out date, YYYY-MM-DD. Required, so the flat can be checked for those nights.",
+      },
       reason: { type: "string" },
     },
     required: ["change", "detail"],
@@ -1276,6 +1614,41 @@ const changeBooking: ToolDefinition = {
         });
       }
     }
+    // An extension only works if the guest's own flat is free for the extra
+    // nights. When it is not, the answer is a move, and asking a person to
+    // approve an extension of a flat someone else has booked wastes their
+    // decision. Checked here, not left to the prompt.
+    if (rawChange === "extend_stay") {
+      const until = asString(args.newCheckOutDate);
+      if (!until) {
+        return result({
+          error:
+            "newCheckOutDate (YYYY-MM-DD) is required for extend_stay, so the apartment can be checked for those nights.",
+        });
+      }
+      const departure = context.reservationId
+        ? getReservation(context.reservationId)?.departureDate
+        : undefined;
+      if (departure && context.unitId && until > departure) {
+        const free = checkAvailability({
+          fromDate: departure,
+          toDate: until,
+          currentUnitId: context.unitId,
+          currentReservationId: context.reservationId,
+          includeAlternatives: false,
+        });
+        const current = free.ok
+          ? (free.data.currentUnit as { available?: boolean } | undefined)
+          : undefined;
+        if (current?.available === false) {
+          return result({
+            error:
+              "The guest's apartment is booked by someone else for some of those nights, so the stay cannot be extended in place. Look for another apartment with check_availability and propose offer_move instead.",
+          });
+        }
+      }
+    }
+
     return {
       kind: "needs_approval",
       proposal: {
@@ -1338,6 +1711,7 @@ const contactOwner: ToolDefinition = {
 
 export const TOOLS: ToolDefinition[] = [
   findBooking,
+  verifyBooking,
   openPlaybook,
   getApartment,
   getBuilding,
@@ -1349,6 +1723,7 @@ export const TOOLS: ToolDefinition[] = [
   getLockStatus,
   findTeam,
   raiseJob,
+  withdrawRequest,
   escalate,
   closeTheCase,
   updateProgress,
