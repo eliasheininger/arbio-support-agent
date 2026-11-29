@@ -12,14 +12,14 @@
  * sites to unpick.
  */
 
-import type { AgentState, ProgressKey } from "@/lib/agent/state";
+import type { AgentState } from "@/lib/agent/state";
 import { localTimestamp } from "@/lib/time";
 import type {
   ActiveAction,
+  AgentStep,
   ApprovalRequest,
   Conversation as DashboardConversation,
   Message as DashboardMessage,
-  ResolutionStep,
 } from "@/lib/domain/types";
 import {
   photoUrl,
@@ -56,29 +56,16 @@ function formatStay(booking: ResolvedBooking | null | undefined) {
   return `${day(booking.arrivalDate)} – ${day(booking.departureDate)}`;
 }
 
-/**
- * The checklist, driven by what has actually happened.
- *
- * Each step maps to a milestone the system records for itself — a tool that
- * ran, a message that went out, an event that arrived — rather than to
- * anything the agent claims. A step is ticked because the work happened, not
- * because the model said it did.
- */
-const RESOLUTION_STEPS: { label: string; key: ProgressKey }[] = [
-  { label: "Investigate Issue", key: "investigated" },
-  { label: "Contact Tenant", key: "tenant_contacted" },
-  { label: "Dispatch Vendor", key: "vendor_dispatched" },
-  { label: "Confirm Repair", key: "repair_confirmed" },
-  { label: "Follow Up With Guest", key: "followed_up" },
-  { label: "Close Ticket", key: "closed" },
-];
-
-function resolutionSteps(agent: AgentState | undefined): ResolutionStep[] {
-  const progress = agent?.progress ?? {};
-  return RESOLUTION_STEPS.map(({ label, key }) => ({
-    id: key,
-    label,
-    done: Boolean(progress[key]),
+function toAgentSteps(agent: AgentState | undefined): AgentStep[] {
+  return (agent?.steps ?? []).map((step) => ({
+    id: step.id,
+    tool: step.tool,
+    runningTitle: step.runningTitle,
+    doneTitle: step.doneTitle,
+    description: step.description,
+    status: step.status,
+    startedAt: toLocalIso(step.startedAt),
+    completedAt: step.completedAt ? toLocalIso(step.completedAt) : undefined,
   }));
 }
 
@@ -248,6 +235,6 @@ export function toDashboardConversation(
     closeSuggestion: stored.agent?.closeSuggestion,
     handover: stored.agent?.handover,
     activeActions: toActiveActions(stored.agent),
-    resolution: resolutionSteps(stored.agent),
+    steps: toAgentSteps(stored.agent),
   };
 }

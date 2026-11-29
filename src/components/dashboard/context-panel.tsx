@@ -10,54 +10,20 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 
-import {
-  Stepper,
-  StepperIndicator,
-  StepperItem,
-  StepperNav,
-  StepperTitle,
-} from "@/components/reui/stepper";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ActiveAction, Conversation } from "@/lib/domain/types";
+import type { ActiveAction, AgentStep, Conversation } from "@/lib/domain/types";
 import { timeOf } from "@/lib/time";
 
 const PANEL =
   "rounded-md border border-border bg-card ring-0 gap-3 [--card-spacing:--spacing(4.5)]";
 
 /**
- * The resolution steps read as a checklist, not a numbered route: a dashed
- * ring for work not started, a turning arc for the step in hand, a filled
- * check once it is done. Numbers and connecting rails are left off — reading
- * order already carries the sequence, and the rail only drew the eye away
- * from the one line that matters, which is where the ticket has got to.
- *
- * The step in hand spins because a ticket can sit on one for minutes: a still
- * ring says "this is the place", a turning one says the agent is still on it.
- * The spinner is the ring itself — a darker top edge on a faint circle — so
- * the marker keeps its 16px box and the rows do not shift when a step moves
- * on. Under prefers-reduced-motion it stops turning and the darker edge alone
- * carries the state, which is why the arc is drawn rather than animated into
- * existence.
- */
-const STEP_MARKER = cn(
-  "mt-0.5 size-4 border-[1.5px] border-dashed border-muted-foreground/45 bg-transparent",
-  "data-[state=active]:border-solid data-[state=active]:border-muted-foreground/25 data-[state=active]:border-t-foreground data-[state=active]:bg-transparent",
-  "data-[state=active]:motion-safe:animate-spin",
-  "data-[state=completed]:border-solid data-[state=completed]:border-primary data-[state=completed]:bg-primary data-[state=completed]:text-primary-foreground",
-);
-
-const STEP_LABEL = cn(
-  "truncate text-left text-sm leading-5 font-normal text-muted-foreground",
-  "data-[state=active]:text-foreground",
-);
-
-/**
  * The right pane: what the operator needs to judge the conversation without
- * opening another system — which flat, which guest, and how far the ticket
- * has got.
+ * opening another system — which flat, which guest, and what the agent has
+ * actually done so far.
  */
 export function ContextPanel({
   conversation,
@@ -68,7 +34,7 @@ export function ContextPanel({
   onCompleteAction: (actionId: string, update: string) => void;
   onTakeOverAction: (actionId: string) => void;
 }) {
-  const { details, resolution, activeActions } = conversation;
+  const { details, steps, activeActions } = conversation;
 
   // Only a task still waiting on a person belongs in "Needs you". Everything
   // else — what the agent is doing, and anything already finished by either
@@ -81,12 +47,6 @@ export function ContextPanel({
     (action) =>
       !(action.executor === "human" && action.status === "in_progress"),
   );
-
-  // The step in progress is the first one not yet done; once every step is
-  // done the active marker sits past the end so nothing is highlighted.
-  const firstPending = resolution.findIndex((step) => !step.done);
-  const activeStep =
-    firstPending === -1 ? resolution.length + 1 : firstPending + 1;
 
   return (
     <ScrollArea className="h-full">
@@ -158,50 +118,82 @@ export function ContextPanel({
         <Card className={cn(PANEL)}>
           <CardHeader>
             <CardTitle className="truncate text-sm leading-6 font-medium text-label">
-              Resolution Progress
+              Agent Activity
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Stepper
-              value={activeStep}
-              orientation="vertical"
-              indicators={{
-                completed: <Check className="size-2.5" strokeWidth={3.5} />,
-              }}
-            >
-              <StepperNav className="w-full gap-0.5">
-                {resolution.map((step, index) => {
-                  const state = step.done
-                    ? "done"
-                    : index + 1 === activeStep
-                      ? "in progress"
-                      : "not started";
-
-                  return (
-                    <StepperItem
-                      key={step.id}
-                      step={index + 1}
-                      completed={step.done}
-                      className="items-start"
-                    >
-                      {/* Read-only: no StepperTrigger, so the ticket drives
-                          the state rather than a click. */}
-                      <div className="flex w-full min-w-0 items-start gap-2.5 py-1">
-                        <StepperIndicator className={STEP_MARKER} />
-                        <StepperTitle className={STEP_LABEL}>
-                          {step.label}
-                          <span className="sr-only"> ({state})</span>
-                        </StepperTitle>
-                      </div>
-                    </StepperItem>
-                  );
-                })}
-              </StepperNav>
-            </Stepper>
+            {steps.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No agent actions yet.
+              </p>
+            ) : (
+              <ol className="flex flex-col gap-2">
+                {steps.map((step) => (
+                  <StepRow key={step.id} step={step} />
+                ))}
+              </ol>
+            )}
           </CardContent>
         </Card>
       </div>
     </ScrollArea>
+  );
+}
+
+/**
+ * One tool call in the Agent Activity panel.
+ *
+ * Uses the present-tense title with a spinning ring while running, then flips
+ * to the past-tense title with a filled check once finished.
+ */
+function StepRow({ step }: { step: AgentStep }) {
+  const isRunning = step.status === "running";
+  const isError = step.status === "error";
+  const title = isRunning ? step.runningTitle : step.doneTitle;
+  const stateLabel = isRunning
+    ? "in progress"
+    : isError
+      ? "failed"
+      : "done";
+
+  return (
+    <li className="flex items-start gap-2.5 py-0.5">
+      <span
+        aria-hidden
+        className={cn(
+          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full",
+          isRunning &&
+            "border-[1.5px] border-muted-foreground/25 border-t-foreground motion-safe:animate-spin",
+          step.status === "done" && "bg-primary text-primary-foreground",
+        )}
+      >
+        {step.status === "done" && (
+          <Check className="size-2.5" strokeWidth={3.5} />
+        )}
+        {isError && <TriangleAlert className="size-4 text-destructive" />}
+      </span>
+
+      <div className="min-w-0 flex-1">
+        <p
+          className={cn(
+            "truncate text-sm leading-5 font-normal",
+            isRunning
+              ? "text-foreground"
+              : isError
+                ? "text-destructive"
+                : "text-foreground/90",
+          )}
+        >
+          {title}
+          <span className="sr-only"> ({stateLabel})</span>
+        </p>
+        {step.description && (
+          <p className="truncate text-xs leading-4 text-muted-foreground">
+            {step.description}
+          </p>
+        )}
+      </div>
+    </li>
   );
 }
 

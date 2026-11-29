@@ -1,4 +1,4 @@
-import type { Conversation, ResolutionStep } from "@/lib/domain/types";
+import type { AgentStep, Conversation } from "@/lib/domain/types";
 
 /**
  * Fixture data for the dashboard.
@@ -11,15 +11,60 @@ import type { Conversation, ResolutionStep } from "@/lib/domain/types";
 const TODAY = "2026-11-28";
 const at = (time: string) => `${TODAY}T${time}:00+01:00`;
 
-function steps(doneCount: number): ResolutionStep[] {
-  return [
-    { id: "investigate", label: "Investigate Issue" },
-    { id: "contact-tenant", label: "Contact Tenant" },
-    { id: "dispatch-vendor", label: "Dispatch Vendor" },
-    { id: "confirm-repair", label: "Confirm Repair" },
-    { id: "follow-up", label: "Follow Up With Guest" },
-    { id: "close-ticket", label: "Close Ticket" },
-  ].map((step, index) => ({ ...step, done: index < doneCount }));
+function sampleSteps(count: number): AgentStep[] {
+  const all: AgentStep[] = [
+    {
+      id: "step-1",
+      tool: "find_booking",
+      runningTitle: "Looking up booking",
+      doneTitle: "Looked up booking",
+      description: "Nina Kowalski · Berlin Terrasse",
+      status: "done",
+      startedAt: at("16:32"),
+      completedAt: at("16:32"),
+    },
+    {
+      id: "step-2",
+      tool: "load_playbook",
+      runningTitle: "Checking Arbio guidelines",
+      doneTitle: "Checked Arbio guidelines",
+      description: "Broken appliance or fault",
+      status: "done",
+      startedAt: at("16:32"),
+      completedAt: at("16:32"),
+    },
+    {
+      id: "step-3",
+      tool: "get_apartment",
+      runningTitle: "Checking apartment details",
+      doneTitle: "Checked apartment details",
+      description: "Berlin Terrasse · Floor 2",
+      status: "done",
+      startedAt: at("16:32"),
+      completedAt: at("16:32"),
+    },
+    {
+      id: "step-4",
+      tool: "raise_job",
+      runningTitle: "Logging maintenance job",
+      doneTitle: "Logged maintenance job",
+      description: "Leaking bathroom sink (high)",
+      status: "done",
+      startedAt: at("16:32"),
+      completedAt: at("16:32"),
+    },
+    {
+      id: "step-5",
+      tool: "dispatch_vendor",
+      runningTitle: "Requesting vendor dispatch",
+      doneTitle: "Requested vendor dispatch",
+      description: "Call plumber · Müller Sanitär",
+      status: "done",
+      startedAt: at("16:32"),
+      completedAt: at("16:32"),
+    },
+  ];
+  return all.slice(0, count);
 }
 
 /** The conversation the demo opens on: the blocked sink at the Nauen flat. */
@@ -80,7 +125,7 @@ const nauen: Conversation = {
     status: "pending",
   },
   activeActions: [],
-  resolution: steps(0),
+  steps: sampleSteps(5),
 };
 
 /** Titles for the remaining conversations, matching the design. */
@@ -159,7 +204,7 @@ function placeholder(
       },
     ],
     activeActions: [],
-    resolution: steps(doneCount),
+    steps: sampleSteps(Math.min(doneCount, 5)),
   };
 }
 

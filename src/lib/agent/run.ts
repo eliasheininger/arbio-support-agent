@@ -20,10 +20,10 @@ import { findReservationsByPhone } from "@/lib/arbio/queries";
 import type { Conversation } from "@/lib/conversations/types";
 
 import { record, summarise } from "./activity";
-import { markProgress } from "./state";
+import { finishToolStep, markProgress, startToolStep } from "./state";
 import { callModel, geminiModel, openingContents } from "./gemini";
-import { TOOLS_BY_NAME } from "./tools/registry";
-import type { ApprovalProposal, ToolContext } from "./tools/types";
+import { describeToolCall, TOOLS_BY_NAME } from "./tools/registry";
+import type { ApprovalProposal, ToolContext, ToolOutcome } from "./tools/types";
 
 /**
  * How many times the model may call tools before it has to answer.
@@ -133,6 +133,15 @@ export async function runAgentTurn(
         // Hallucinated tool. Say so rather than failing the turn: the model
         // usually recovers and answers with what it already has.
         note("tool", name, { summary: "unknown tool — told the model so" });
+        const display = describeToolCall(name, args);
+        const unknown = startToolStep(conversation.id, {
+          tool: name,
+          ...display,
+        });
+        finishToolStep(conversation.id, unknown.id, {
+          description: "The agent asked for a tool that does not exist",
+          status: "error",
+        });
         responseParts.push({
           functionResponse: {
             name,
@@ -142,7 +151,37 @@ export async function runAgentTurn(
         continue;
       }
 
-      const outcome = await tool.execute(args, context);
+      const initial = tool.describe(args);
+      const stepRecord = startToolStep(conversation.id, {
+        tool: name,
+        runningTitle: initial.runningTitle,
+        doneTitle: initial.doneTitle,
+        description: initial.description,
+      });
+
+      let outcome: ToolOutcome;
+      try {
+        outcome = await tool.execute(args, context);
+      } catch (error) {
+        finishToolStep(conversation.id, stepRecord.id, {
+          description:
+            error instanceof Error ? error.message : "Tool execution failed",
+          status: "error",
+        });
+        throw error;
+      }
+
+      const finished = tool.describe(args, outcome);
+      const hasError =
+        outcome.kind === "result" &&
+        typeof outcome.output === "object" &&
+        outcome.output !== null &&
+        "error" in outcome.output;
+      finishToolStep(conversation.id, stepRecord.id, {
+        doneTitle: finished.doneTitle,
+        description: finished.description,
+        status: hasError ? "error" : "done",
+      });
 
       if (outcome.kind === "needs_approval") {
         toolCalls.push({ name, args, gate: "approval" });

@@ -157,6 +157,26 @@ export interface CaseEvent {
   source?: string;
 }
 
+export type ToolStepStatus = "running" | "done" | "error";
+
+/**
+ * One tool call the agent is making or has made on this case.
+ *
+ * Stored with both present- and past-tense titles so the dashboard shows the
+ * active wording while a tool runs and flips to the completed wording once it
+ * finishes.
+ */
+export interface StoredToolStep {
+  id: string;
+  tool: string;
+  runningTitle: string;
+  doneTitle: string;
+  description?: string;
+  status: ToolStepStatus;
+  startedAt: string;
+  completedAt?: string;
+}
+
 export interface AgentState {
   approvals: StoredApproval[];
   actions: StoredAction[];
@@ -174,6 +194,8 @@ export interface AgentState {
   attentionReason?: string;
   events: CaseEvent[];
   progress: CaseProgress;
+  /** Ordered log of tool calls made by the agent on this case. */
+  steps: StoredToolStep[];
   /** Set once the case is finished. Moves it to Closed in the dashboard. */
   closedAt?: string;
 }
@@ -257,7 +279,33 @@ function emptyState(): AgentState {
     needsAttention: false,
     events: [],
     progress: {},
+    steps: [],
   };
+}
+
+/**
+ * Longer than any one tool call can take; the slowest, a web search, gives up
+ * after twelve seconds.
+ */
+const STEP_STALE_MS = 2 * 60_000;
+
+/**
+ * Settle steps whose process died under them.
+ *
+ * A step is written as running before the tool starts, so a restart in
+ * between leaves nobody to finish it, and the panel would spin for ever on
+ * work that stopped long ago.
+ */
+function settleInterruptedSteps(state: AgentState): void {
+  const cutoff = Date.now() - STEP_STALE_MS;
+  for (const step of state.steps) {
+    if (step.status !== "running" || Date.parse(step.startedAt) > cutoff) {
+      continue;
+    }
+    step.status = "error";
+    step.description = "Interrupted before it finished";
+    step.completedAt = step.startedAt;
+  }
 }
 
 /**
@@ -279,8 +327,10 @@ function heal(state: AgentState): AgentState {
   state.actions ??= [];
   state.events ??= [];
   state.progress ??= {};
+  state.steps ??= [];
   state.needsAttention ??= false;
   state.mode ??= "auto";
+  settleInterruptedSteps(state);
   return state;
 }
 
@@ -694,6 +744,51 @@ export function recordEvent(
   state.events.push(entry);
   touch(conversationId);
   return entry;
+}
+
+export function startToolStep(
+  conversationId: string,
+  input: {
+    tool: string;
+    runningTitle: string;
+    doneTitle: string;
+    description?: string;
+  },
+): StoredToolStep {
+  const state = stateFor(conversationId);
+  const step: StoredToolStep = {
+    id: randomUUID(),
+    tool: input.tool,
+    runningTitle: input.runningTitle,
+    doneTitle: input.doneTitle,
+    description: input.description,
+    status: "running",
+    startedAt: new Date().toISOString(),
+  };
+  // Never trimmed: the transcript is complete, or an operator is left guessing
+  // about exactly the long cases that need explaining.
+  state.steps.push(step);
+  touch(conversationId);
+  return step;
+}
+
+export function finishToolStep(
+  conversationId: string,
+  stepId: string,
+  update: {
+    doneTitle?: string;
+    description?: string;
+    status?: "done" | "error";
+  },
+): void {
+  const state = stateFor(conversationId);
+  const step = state.steps.find((candidate) => candidate.id === stepId);
+  if (!step) return;
+  if (update.doneTitle) step.doneTitle = update.doneTitle;
+  step.description = update.description;
+  step.status = update.status ?? "done";
+  step.completedAt = new Date().toISOString();
+  touch(conversationId);
 }
 
 /* Mode -------------------------------------------------------------------- */
