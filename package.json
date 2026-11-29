@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "tsx --test tests/*.test.ts",
+    "eval:vendor": "tsx scripts/eval-vendor-selection.ts",
     "whatsapp:setup": "node scripts/whatsapp-setup.mjs",
     "vonage:setup": "node scripts/vonage-setup.mjs",
     "db:start": "supabase start",
