@@ -1,9 +1,10 @@
 /**
  * The nouns of the support dashboard.
  *
- * These types are the contract the UI binds to. The WhatsApp gateway and the
- * agent runtime will produce the same shapes, so swapping the mock data in
- * `src/lib/mock` for a real store should not touch the components.
+ * These types are the contract the UI binds to. Everything the dashboard
+ * draws is a recorded conversation mapped onto these shapes by
+ * `src/lib/conversations/to-dashboard.ts` — that adapter is the only producer,
+ * so the components never see the gateway's own vocabulary.
  */
 
 /** Which bucket a conversation sits in, in the left-hand navigation. */
@@ -23,10 +24,9 @@ interface MessageBase {
   /** ISO 8601. Rendered as a local time next to the bubble. */
   sentAt: string;
   /**
-   * Delivery state for messages we sent. Absent on inbound ones, and on
-   * seeded history where it would be noise. A failure is shown rather than
-   * swallowed — an operator who thinks they replied and did not is the worst
-   * outcome this screen can produce.
+   * Delivery state for messages we sent. Absent on inbound ones. A failure
+   * is shown rather than swallowed — an operator who thinks they replied and
+   * did not is the worst outcome this screen can produce.
    */
   status?: "sending" | "sent" | "failed";
 }
@@ -230,11 +230,11 @@ export interface ConversationDetails {
 export interface Conversation {
   id: string;
   /**
-   * The tenant's WhatsApp id, once this conversation is backed by the real
-   * store. Absent on seeded fixtures, which is what keeps the dashboard from
-   * posting to the gateway for a conversation the gateway has never seen.
+   * The tenant's WhatsApp id. Always present: every conversation the
+   * dashboard draws comes from the store, so there is always a number behind
+   * it to write to, copy, or call.
    */
-  waId?: string;
+  waId: string;
   title: string;
   status: ConversationStatus;
   /** Drives the blue dot in the navigation. */
