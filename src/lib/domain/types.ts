@@ -129,6 +129,8 @@ export interface ActiveAction {
   outcomeLabel?: string;
   /** Supporting detail, e.g. "Müller Sanitär · 4.8 km away". */
   detail?: string;
+  /** Who is being called or written to, e.g. Müller Sanitär, "4.8 km away". */
+  party?: { name: string; detail?: string };
   /**
    * What came back, e.g. "Arriving in about 30 minutes". This is the part
    * worth reading — the reason an operator looks at a finished action at all.

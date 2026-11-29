@@ -202,10 +202,9 @@ export function ConversationNav({
                         "size-3.5 shrink-0",
                         // Orange because somebody has to do something —
                         // the same orange as every other "your move" mark on
-                        // the screen. Closed stays grey so the two buckets
-                        // that matter are the ones with colour.
+                        // the screen. Ongoing and Closed stay grey: they say
+                        // where a case is, not whose move it is.
                         section.status === "needs_attention" && "text-human",
-                        section.status === "ongoing" && "text-ongoing",
                       )}
                     />
                   );

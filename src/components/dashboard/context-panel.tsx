@@ -21,6 +21,7 @@ import {
   Phone,
   Route,
   Search,
+  Send,
   TriangleAlert,
   UserRound,
   Users,
@@ -29,13 +30,15 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 
-import {
-  ActorDot,
-  ActorTag,
-  type ActorState,
-} from "@/components/dashboard/actor-tag";
+import { ActorDot, type ActorState } from "@/components/dashboard/actor-tag";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -50,6 +53,7 @@ import type {
   CasePhase,
   Conversation,
 } from "@/lib/domain/types";
+import { milestonesFromTraces } from "@/lib/domain/milestones";
 import { timeOf } from "@/lib/time";
 
 const PANEL =
@@ -71,68 +75,28 @@ export function ContextPanel({
 }) {
   const { details, steps, phases, activeActions } = conversation;
 
-  // Only a task still waiting on a person belongs in "Needs you". Everything
-  // else — what the agent is doing, and anything already finished by either
-  // of them — is just the case history, under "Tasks". A human task that has
-  // been done is not the agent's work, so the heading cannot claim it is.
-  const yourTasks = activeActions.filter(
-    (action) => action.executor === "human" && action.status === "in_progress",
-  );
-  const agentWork = activeActions.filter(
-    (action) =>
-      !(action.executor === "human" && action.status === "in_progress"),
-  );
+  const tasks = orderTasks(activeActions);
+  const stages =
+    phases.length > 0
+      ? phases
+      : milestonesFromTraces(steps, {
+          closed: conversation.status === "closed",
+        });
 
   return (
     <ScrollArea className="h-full">
       <div className="flex flex-col gap-4 py-5 pr-6 pl-3">
-        {/* Work waiting on a person is not the same as work in flight, and
-            drawing them the same way is how a to-do gets mistaken for a
-            progress bar and nobody picks up the phone. The orange frame is
-            the loudest thing in this pane for exactly that reason. */}
-        {yourTasks.length > 0 && (
-          <Card className={cn(PANEL, "border-human/40")}>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium text-label">
-                <ActorDot actor="human" />
-                <span className="truncate">Needs you</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2">
-              {yourTasks.map((action) => (
-                <ActionRow
-                  key={action.id}
-                  action={action}
-                  onComplete={onCompleteAction}
-                  onTakeOver={onTakeOverAction}
-                />
-              ))}
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Mixed by nature — the agent's open work and everything either of
-            them has already finished — so the card takes no colour and each
-            row says whose it was. */}
-        {agentWork.length > 0 && (
-          <Card className={cn(PANEL)}>
-            <CardHeader>
-              <CardTitle className="truncate text-sm leading-6 font-medium text-label">
-                Tasks
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2">
-              {agentWork.map((action) => (
-                <ActionRow
-                  key={action.id}
-                  action={action}
-                  onComplete={onCompleteAction}
-                  onTakeOver={onTakeOverAction}
-                />
-              ))}
-            </CardContent>
-          </Card>
-        )}
+        {/* One card per task, no wrapper around them. The first card is
+            always the thing an operator should do next, so the panel answers
+            "is there anything here for me?" from its top edge. */}
+        {tasks.map((action) => (
+          <TaskCard
+            key={action.id}
+            action={action}
+            onComplete={onCompleteAction}
+            onTakeOver={onTakeOverAction}
+          />
+        ))}
 
         <Card className={cn(PANEL)}>
           <CardHeader>
@@ -157,28 +121,21 @@ export function ContextPanel({
 
         <Card className={cn(PANEL)}>
           <CardHeader>
-            {/* Stages and traces are the agent narrating itself, so the blue
-                sits once on the heading rather than being repeated down
-                every row. */}
-            <CardTitle className="flex items-center gap-1.5 text-sm leading-6 font-medium text-label">
-              <ActorDot actor="agent" />
-              <span className="truncate">Progress</span>
+            {/* Neutral on purpose: this is where the case stands, not whose
+                move it is, so it carries neither actor colour. */}
+            <CardTitle className="truncate text-sm leading-6 font-medium text-label">
+              Progress
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {/* Stages when the agent has named them. A case where it never
-                did — or one from before stages existed — shows its traces
-                on their own, so its history does not vanish. */}
-            {phases.length > 0 ? (
+            {/* Main points first, always. The agent's own stages when it
+                named them; otherwise stages read off what its calls did —
+                a raw list of every lookup told an operator nothing about
+                where the case stood. Either way the calls fold underneath. */}
+            {stages.length > 0 ? (
               <ol className="flex flex-col gap-2">
-                {phases.map((phase) => (
+                {stages.map((phase) => (
                   <PhaseRow key={phase.id} phase={phase} />
-                ))}
-              </ol>
-            ) : steps.length > 0 ? (
-              <ol className="flex flex-col gap-2">
-                {steps.map((step, index) => (
-                  <TraceRow key={step.id} step={step} index={index} />
                 ))}
               </ol>
             ) : (
@@ -222,12 +179,9 @@ function PhaseRow({ phase }: { phase: CasePhase }) {
         !done &&
           !working &&
           "border-[1.5px] border-dashed border-muted-foreground/55",
-        // Blue while it turns: this is the agent working, and it is the
-        // only moving thing in the card that could be mistaken for a job
-        // somebody has to pick up.
         !done &&
           working &&
-          "border-[1.5px] border-dashed border-agent motion-safe:animate-[spin_2.5s_linear_infinite]",
+          "border-[1.5px] border-dashed border-foreground/70 motion-safe:animate-[spin_2.5s_linear_infinite]",
       )}
     >
       {done && (
@@ -362,11 +316,7 @@ function TraceRow({ step, index = 0 }: { step: AgentStep; index?: number }) {
         aria-hidden
         className={cn(
           "size-4 shrink-0",
-          failed
-            ? "text-destructive"
-            : running
-              ? "text-agent"
-              : "text-muted-foreground",
+          failed ? "text-destructive" : "text-muted-foreground",
           running && "motion-safe:animate-spin",
         )}
       />
@@ -411,15 +361,53 @@ function DetailRow({
 }
 
 /**
- * One approved action, in whichever state it has reached.
- *
- * Opens with whose job it is, because that is the question an operator is
- * actually asking when they glance at this pane — "is there anything here
- * for me?" — and it is answered by a colour before any of the words are
- * read. Running work pulses so it reads as live; settled work stops moving
- * and leads with what came back.
+ * The order the cards are drawn in: what a person has to do, then what the
+ * agent is doing, then everything already settled. Within each group the
+ * order is the order the work started.
  */
-function ActionRow({
+function orderTasks(actions: ActiveAction[]): ActiveAction[] {
+  const rank = (action: ActiveAction) =>
+    action.status !== "in_progress" ? 2 : action.executor === "human" ? 0 : 1;
+  return actions
+    .map((action, index) => ({ action, index }))
+    .sort((a, b) => rank(a.action) - rank(b.action) || a.index - b.index)
+    .map(({ action }) => action);
+}
+
+/**
+ * Who the task involves, as a name and a second line.
+ *
+ * Actions now carry the party whole. Ones recorded before that only have
+ * `detail`, which was always built as "name · detail", so splitting it on
+ * the first separator gives the same two lines back.
+ */
+function partyOf(action: ActiveAction): ActiveAction["party"] {
+  if (action.party) return action.party;
+  if (!action.detail) return undefined;
+  const [name, ...rest] = action.detail.split(" · ");
+  return { name, detail: rest.join(" · ") || undefined };
+}
+
+/** What the outcome box is asking for, in the channel's own words. */
+function outcomeLabel(channel: ActiveAction["channel"]): string {
+  if (channel === "phone") return "What they said";
+  if (channel === "email") return "Their reply";
+  return "How it went";
+}
+
+/**
+ * One task, on its own card.
+ *
+ * The heading is the task itself — "Call the plumber" — rather than a
+ * category, because the question an operator brings to this pane is "what
+ * do I have to do?", and a card titled "Human task" makes them read a second
+ * line to find out. Whose it is lives in the dot: orange for a person, blue
+ * for the agent. The words stay black.
+ *
+ * Below that, in the order the work happens: who to reach, how to reach
+ * them, and where to write down what they said.
+ */
+function TaskCard({
   action,
   onComplete,
   onTakeOver,
@@ -429,71 +417,170 @@ function ActionRow({
   onTakeOver: (actionId: string) => void;
 }) {
   const [outcome, setOutcome] = React.useState("");
+  const outcomeId = React.useId();
   const isRunning = action.status === "in_progress";
   const failed = action.status === "failed";
-  const heading = isRunning
-    ? action.label
-    : (action.outcomeLabel ?? action.label);
+  const human = action.executor === "human";
+  const yours = human && isRunning;
+  const raw = isRunning ? action.label : (action.outcomeLabel ?? action.label);
+  // Some labels open with the subject, which the agent lowercases to fit
+  // mid-sentence ("late checkout arranged"). As a heading it starts a line.
+  const heading = raw.charAt(0).toUpperCase() + raw.slice(1);
   const state: ActorState = isRunning
     ? "running"
     : failed
       ? "failed"
       : "done";
-  const human = action.executor === "human";
+  const party = partyOf(action);
   const ContactIcon = action.channel === "email" ? Mail : Phone;
+  const canSend = outcome.trim().length > 0;
+
+  function send() {
+    const text = outcome.trim();
+    if (!text) return;
+    onComplete(action.id, text);
+    setOutcome("");
+  }
 
   return (
-    // Each action sits on the same light grey as a selected row in the list,
-    // so a panel with three of them reads as three things rather than one
-    // paragraph.
-    <div className="flex flex-col gap-1.5 rounded-md bg-muted p-3">
-      <ActorTag actor={action.executor} state={state}>
-        {human ? "Human task" : "Agent task"}
-      </ActorTag>
-
-      <div className="min-w-0">
-        <p className={cn("text-sm font-medium", failed && "text-destructive")}>
-          {heading}
-        </p>
-        {action.detail && (
-          <p className="truncate text-sm text-muted-foreground">
-            {action.detail}
-          </p>
-        )}
-        {action.contact && isRunning && (
-          // On a human task this is the thing to go and do, so it is tinted
-          // like the rest of the row rather than being a generic link.
-          <a
-            href={`${action.channel === "email" ? "mailto" : "tel"}:${action.contact}`}
+    <Card className={cn(PANEL, "gap-4")}>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <ActorDot actor={action.executor} state={state} />
+          <CardTitle
             className={cn(
-              "mt-1 inline-flex w-fit max-w-full items-center gap-1.5 rounded-md bg-background px-2 py-1 text-sm font-medium underline-offset-2 hover:underline",
-              human ? "text-human-foreground" : "text-agent-foreground",
+              "min-w-0 flex-1 text-sm leading-6 font-medium",
+              failed
+                ? "text-destructive"
+                : isRunning
+                  ? "text-foreground"
+                  : "text-foreground/80",
             )}
           >
-            <ContactIcon className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">{action.contact}</span>
+            {heading}
+            <span className="sr-only">
+              {yours
+                ? " — yours to do"
+                : isRunning
+                  ? " — the agent is doing this"
+                  : failed
+                    ? " — failed"
+                    : " — done"}
+            </span>
+          </CardTitle>
+          {/* How long an open task has been waiting is worth a glance; a
+              finished one only needs when. */}
+          <span className="shrink-0 text-xs text-timestamp tabular-nums">
+            {isRunning
+              ? `since ${timeOf(action.startedAt)}`
+              : timeOf(action.completedAt ?? action.startedAt)}
+          </span>
+        </div>
+      </CardHeader>
+
+      <CardContent className="flex flex-col gap-3">
+        {party && (
+          <div className="flex items-center gap-3">
+            <Avatar className="size-9">
+              <AvatarFallback className="bg-[#eeeeee] text-xs text-muted-foreground">
+                {party.name.slice(0, 2).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+            <div className="min-w-0">
+              <p className="truncate text-sm leading-5 font-medium">
+                {party.name}
+              </p>
+              {party.detail && (
+                <p className="truncate text-sm leading-5 text-[#959595]">
+                  {party.detail}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Only on the operator's own tasks: it is the thing to press. On
+            the agent's it would be an invitation to ring a vendor the agent
+            is already writing to. */}
+        {yours && action.contact && (
+          <a
+            href={`${action.channel === "email" ? "mailto" : "tel"}:${action.contact}`}
+            className="inline-flex w-fit max-w-full items-center gap-2.5 rounded-lg bg-muted px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_6%)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <ContactIcon aria-hidden className="size-4 shrink-0" />
+            <span className="truncate tabular-nums">{action.contact}</span>
           </a>
         )}
+
+        {/* What came back. The part worth reading once the work is done. */}
         {action.update && (
-          <p className="mt-1.5 rounded-md bg-background px-2 py-1.5 text-sm">
+          <p className="rounded-lg bg-muted px-3 py-2 text-sm">
             {action.update}
           </p>
         )}
-        <p className="mt-1 text-xs text-timestamp">
-          {isRunning
-            ? `Started ${timeOf(action.startedAt)}`
-            : `${failed ? "Failed" : "Finished"} ${timeOf(action.completedAt ?? action.startedAt)}`}
-        </p>
 
-        {/* Whoever did the work says how it went, so the agent's own jobs do
-            not ask the operator to type a reply they never read. But waiting
-            cannot be the only ending available: an email nobody answers would
-            pulse here forever. Taking it over makes it a person's job, and it
-            moves itself up into "Needs you". */}
+        {yours && (
+          <form
+            className="flex flex-col gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              send();
+            }}
+          >
+            {/* Says what happens to the words before anyone types them.
+                The outcome is relayed to the guest verbatim — see
+                api/actions — so "arriving at 16:00" is a promise, and an
+                operator should know that while writing it, not after. */}
+            <label htmlFor={outcomeId} className="text-xs text-timestamp">
+              {outcomeLabel(action.channel)} · sent to the guest as written
+            </label>
+            <InputGroup
+              // Same treatment as the composer: grey fill, no border, and
+              // opted out of the dimming InputGroup applies when it holds a
+              // disabled control — here the send button, before anything is
+              // typed.
+              className="rounded-lg border-0 bg-muted has-disabled:bg-muted has-disabled:opacity-100 dark:bg-muted dark:has-disabled:bg-muted"
+            >
+              <InputGroupTextarea
+                id={outcomeId}
+                value={outcome}
+                onChange={(event) => setOutcome(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault();
+                    send();
+                  }
+                }}
+                placeholder="e.g. Arriving around 16:00"
+                className="min-h-12 px-3 pt-2.5 text-sm"
+              />
+              <InputGroupAddon align="block-end" className="pt-0">
+                <InputGroupButton
+                  type="submit"
+                  size="icon-sm"
+                  aria-label="Send to the guest and finish the task"
+                  disabled={!canSend}
+                  className="ml-auto rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-40"
+                >
+                  <Send className="size-3.5" />
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
+          </form>
+        )}
+
+        {/* The agent's own job asks nothing of the operator — except that
+            waiting cannot be the only ending: an email nobody answers would
+            sit here forever. Taking it over makes it a person's job, and
+            the card turns orange and grows the outcome box. */}
         {isRunning && !human && (
-          <div className="mt-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <p className="text-xs text-muted-foreground">
-              Waiting for a reply to read.
+              Waiting for their reply.
             </p>
             <Button
               type="button"
@@ -506,39 +593,7 @@ function ActionRow({
             </Button>
           </div>
         )}
-
-        {isRunning && human && (
-          <form
-            className="mt-2 flex items-center gap-1.5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const text = outcome.trim();
-              if (!text) return;
-              onComplete(action.id, text);
-              setOutcome("");
-            }}
-          >
-            <Input
-              value={outcome}
-              onChange={(event) => setOutcome(event.target.value)}
-              placeholder="What did they say?"
-              aria-label={`Outcome of: ${action.label}`}
-              className="h-7 bg-background text-xs"
-            />
-            <Button
-              type="submit"
-              size="sm"
-              variant="outline"
-              disabled={outcome.trim().length === 0}
-            >
-              Done
-            </Button>
-          </form>
-        )}
-      </div>
-      <span className="sr-only">
-        {isRunning ? "In progress" : failed ? "Failed" : "Done"}
-      </span>
-    </div>
+      </CardContent>
+    </Card>
   );
 }

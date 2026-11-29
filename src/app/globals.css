@@ -168,26 +168,31 @@
   --color-agent-surface: var(--agent-surface);
   --color-agent-foreground: var(--agent-foreground);
 
-  --color-ongoing: var(--ongoing);
 }
 
 :root {
   --label: #5d5d5d;
   --timestamp: #999999;
 
-  /* A person: the operator's own messages, and anything on their desk. */
-  --human: #f97316;
-  --human-surface: #ffe4cc;
-  --human-foreground: #b4440a;
+  /* A person: the operator's own messages, and anything on their desk.
+     Apple's system orange, used as-is for text too — a darker shade read
+     as brown, not as the orange everywhere else. That is a deliberate
+     trade: it is under 4.5:1 on white, so it only ever labels something
+     the words beside it already say ("You", "Manual Mode"). The fill sits
+     at the same lightness as the guest's grey bubble, so the three bubbles
+     differ by hue alone and none of them looks heavier than another. */
+  --human: #ff9500;
+  --human-surface: #fff5e8;
+  --human-foreground: #ff9500;
 
   /* The agent: what it says, and what it is doing on its own. */
   --agent: #0088ff;
-  --agent-surface: #cfe8ff;
+  /* Lighter than the Figma frame's #cfe8ff, which sat heavy beside the
+     orange; matched in lightness to the other two bubbles. The bubble and
+     the mode chip share it. */
+  --agent-surface: #edf6ff;
   --agent-foreground: #0b5bb5;
 
-  /* Open cases in the navigation. Purple reads as "running" beside the two
-     actor hues without laying claim to either of them. */
-  --ongoing: #8b5cf6;
 }
 
 .dark {
@@ -196,13 +201,12 @@
 
   /* Both families are lifted and desaturated on dark, where the light-mode
      values go muddy against the panel. */
-  --human: oklch(0.78 0.16 55);
-  --human-surface: oklch(0.34 0.075 52);
-  --human-foreground: oklch(0.86 0.12 62);
+  --human: #ff9f0a;
+  --human-surface: #4f3814;
+  --human-foreground: #ffb340;
 
   --agent: oklch(0.72 0.15 247);
   --agent-surface: oklch(0.38 0.06 250);
   --agent-foreground: oklch(0.87 0.08 245);
 
-  --ongoing: oklch(0.72 0.16 295);
 }

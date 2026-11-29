@@ -18,11 +18,6 @@ const ACCENT: Record<ActionExecutor, string> = {
   agent: "bg-agent",
 };
 
-const LABEL: Record<ActionExecutor, string> = {
-  human: "text-human-foreground",
-  agent: "text-agent-foreground",
-};
-
 /**
  * The mark that says whose move something is: orange for a person, blue for
  * the agent. See the token block in globals.css for the rule it enforces.
@@ -79,11 +74,10 @@ export function ActorDot({
 }
 
 /**
- * The dot with its name beside it — "Human task", "Needs your approval".
+ * The dot with its words beside it — "Needs your approval".
  *
- * Used as an eyebrow above a card title or a task heading. Small and quiet:
- * it is there to be caught out of the corner of an eye while reading the
- * line underneath, not to be read first.
+ * The words stay grey. The colour belongs to the dot alone: tinting the text
+ * as well made every eyebrow shout, and it was the dot that did the work.
  */
 export function ActorTag({
   actor,
@@ -99,8 +93,7 @@ export function ActorTag({
   return (
     <p
       className={cn(
-        "flex items-center gap-1.5 text-xs leading-4 font-medium",
-        LABEL[actor],
+        "flex items-center gap-1.5 text-xs leading-4 font-medium text-label",
         className,
       )}
     >
