@@ -33,6 +33,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { PROGRESS_TOOL } from "@/lib/agent/tools/types";
 import type {
   ActiveAction,
@@ -157,9 +162,9 @@ export function ContextPanel({
                 ))}
               </ol>
             ) : steps.length > 0 ? (
-              <ol className="flex flex-col gap-1.5">
-                {steps.map((step) => (
-                  <TraceRow key={step.id} step={step} />
+              <ol className="flex flex-col gap-2">
+                {steps.map((step, index) => (
+                  <TraceRow key={step.id} step={step} index={index} />
                 ))}
               </ol>
             ) : (
@@ -181,27 +186,47 @@ export function ContextPanel({
  * per stage. Folded because the stage is what an operator scans for, "where
  * is this case?", and the calls are the evidence, wanted when the answer
  * looks wrong.
+ *
+ * Motion is there to say what changed, and only that: a new stage fades in,
+ * the check pops when the case moves past a stage, the dashed ring turns
+ * while one of the stage's calls is running, the fold slides open and its
+ * traces follow one after another. All of it stands still under
+ * prefers-reduced-motion.
  */
 function PhaseRow({ phase }: { phase: CasePhase }) {
-  const [expanded, setExpanded] = React.useState(false);
-  const listId = React.useId();
   const done = phase.status === "done";
   const count = phase.steps.length;
   const failed = phase.steps.some((step) => step.status === "error");
+  const working = phase.steps.some((step) => step.status === "running");
 
   const marker = (
     <span
       aria-hidden
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-full",
-        done
-          ? "bg-primary text-primary-foreground"
-          : "border-[1.5px] border-dashed border-muted-foreground/55",
+        "flex size-4 shrink-0 items-center justify-center rounded-full transition-colors duration-300",
+        done && "bg-primary text-primary-foreground",
+        !done &&
+          !working &&
+          "border-[1.5px] border-dashed border-muted-foreground/55",
+        !done &&
+          working &&
+          "border-[1.5px] border-dashed border-foreground/70 motion-safe:animate-[spin_2.5s_linear_infinite]",
       )}
     >
-      {done && <Check className="size-2.5" strokeWidth={3.5} />}
+      {done && (
+        <Check
+          className="size-2.5 motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-50 motion-safe:duration-300"
+          strokeWidth={3.5}
+        />
+      )}
     </span>
   );
+
+  // A stage that has just been named slides in from the left, so the eye
+  // goes to it; on first paint every row does, once, which reads as the
+  // list arriving rather than as noise.
+  const arrive =
+    "motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-left-1 motion-safe:duration-300";
 
   const title = (
     <span
@@ -217,7 +242,7 @@ function PhaseRow({ phase }: { phase: CasePhase }) {
 
   if (count === 0) {
     return (
-      <li className="flex items-center gap-2.5 py-0.5">
+      <li className={cn("flex items-center gap-2.5 py-0.5", arrive)}>
         {marker}
         {title}
       </li>
@@ -225,47 +250,41 @@ function PhaseRow({ phase }: { phase: CasePhase }) {
   }
 
   return (
-    <li>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={listId}
-        onClick={() => setExpanded((value) => !value)}
-        className="group flex w-full items-center gap-2.5 rounded-sm py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        {marker}
-        {title}
-        <span className="flex shrink-0 items-center gap-1 text-xs leading-4 text-muted-foreground group-hover:text-foreground">
-          {failed && (
-            <TriangleAlert aria-hidden className="size-3 text-destructive" />
-          )}
-          {count}
-          <span className="sr-only">
-            {count === 1 ? " step" : " steps"}
-            {failed ? ", one or more failed" : ""}
-          </span>
-          <ChevronRight
-            aria-hidden
-            className={cn(
-              "size-3.5 transition-transform motion-reduce:transition-none",
-              expanded && "rotate-90",
+    <li className={arrive}>
+      <Collapsible>
+        <CollapsibleTrigger className="group flex w-full items-center gap-2.5 rounded-sm py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          {marker}
+          {title}
+          <span className="flex shrink-0 items-center gap-1 text-xs leading-4 text-muted-foreground transition-colors group-hover:text-foreground">
+            {failed && (
+              <TriangleAlert aria-hidden className="size-3 text-destructive" />
             )}
-          />
-        </span>
-      </button>
+            {count}
+            <span className="sr-only">
+              {count === 1 ? " step" : " steps"}
+              {failed ? ", one or more failed" : ""}
+            </span>
+            <ChevronRight
+              aria-hidden
+              className="size-3.5 transition-transform duration-200 ease-out group-data-[panel-open]:rotate-90 motion-reduce:transition-none"
+            />
+          </span>
+        </CollapsibleTrigger>
 
-      {expanded && (
-        // The rule runs down from the middle of the marker, and the traces
-        // start where the stage title does.
-        <ol
-          id={listId}
-          className="mt-1 ml-[7px] flex flex-col gap-1.5 border-l border-border py-0.5 pl-[18px]"
-        >
-          {phase.steps.map((step) => (
-            <TraceRow key={step.id} step={step} />
-          ))}
-        </ol>
-      )}
+        <CollapsibleContent>
+          {/* Spacing inside the panel, not a margin on it, so the height
+              animation starts from a true zero. The rule runs down from the
+              middle of the marker, and the traces start where the stage
+              title does. */}
+          <div className="pt-1.5">
+            <ol className="ml-[7px] flex flex-col gap-2 border-l border-border py-1 pl-[18px]">
+              {phase.steps.map((step, index) => (
+                <TraceRow key={step.id} step={step} index={index} />
+              ))}
+            </ol>
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </li>
   );
 }
@@ -296,14 +315,16 @@ const TRACE_ICONS: Record<string, LucideIcon> = {
 };
 
 /**
- * One tool call, as a trace: an icon for the kind of call, what it did, and
- * what came back.
+ * One tool call, as a trace: an icon for the kind of call and what it did,
+ * on one line.
  *
  * No check marks. Those belong to stages, and a column of them made every
- * lookup read like a milestone. A call that is still running turns its icon
- * into a spinner; one that failed shows the warning in red.
+ * lookup read like a milestone. No second line either: what came back is in
+ * the tooltip, and read out to screen readers, so the list stays airy. A call
+ * that is still running turns its icon into a spinner; one that failed shows
+ * the warning in red.
  */
-function TraceRow({ step }: { step: AgentStep }) {
+function TraceRow({ step, index = 0 }: { step: AgentStep; index?: number }) {
   const running = step.status === "running";
   const failed = step.status === "error";
   const Icon = failed
@@ -313,31 +334,33 @@ function TraceRow({ step }: { step: AgentStep }) {
       : (TRACE_ICONS[step.tool] ?? Route);
 
   return (
-    <li className="flex items-start gap-2 text-xs leading-4">
+    <li
+      title={step.description}
+      // Each trace follows the one above it, so opening a stage reads as the
+      // calls playing back in order. Capped, so a long stage is not slow.
+      style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
+      className="flex items-center gap-2 text-sm leading-5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:fill-mode-both motion-safe:duration-300"
+    >
       <Icon
         aria-hidden
         className={cn(
-          "mt-px size-3.5 shrink-0",
+          "size-4 shrink-0",
           failed ? "text-destructive" : "text-muted-foreground",
           running && "motion-safe:animate-spin",
         )}
       />
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn(
-            "truncate",
-            failed ? "text-destructive" : "text-foreground/80",
-          )}
-        >
-          {running ? step.runningTitle : step.doneTitle}
-          <span className="sr-only">
-            {running ? " (running)" : failed ? " (failed)" : ""}
-          </span>
-        </p>
-        {step.description && (
-          <p className="truncate text-muted-foreground">{step.description}</p>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          failed ? "text-destructive" : "text-foreground/80",
         )}
-      </div>
+      >
+        {running ? step.runningTitle : step.doneTitle}
+        <span className="sr-only">
+          {running ? " (running)" : failed ? " (failed)" : ""}
+          {step.description ? `: ${step.description}` : ""}
+        </span>
+      </span>
     </li>
   );
 }
