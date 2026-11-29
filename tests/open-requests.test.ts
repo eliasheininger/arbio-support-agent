@@ -89,3 +89,45 @@ describe("urgent approvals", () => {
     assert.match(getAgentState("c-urgent").attentionReason ?? "", /^Urgent: /);
   });
 });
+
+describe("who carries out approved work", () => {
+  it("gives a person what the agent cannot do itself", () => {
+    // The agent has no write access to bookings, payments or moves: an
+    // approved late check-out given to it sat "in progress" forever.
+    for (const action of ["change_booking", "offer_compensation", "offer_move"]) {
+      const approval = createApproval({
+        conversationId: `c-${action}`,
+        action,
+        subject: "late checkout",
+        title: "t",
+        rationale: "r",
+        facts: [],
+      });
+      const decided = decideApproval(approval.id, "approved")!;
+      assert.equal(decided.action?.executor, "human", action);
+      assert.equal(getAgentState(`c-${action}`).needsAttention, true, action);
+    }
+  });
+
+  it("keeps what the agent can finish: a code it sends, a vendor it emails", () => {
+    const code = createApproval({
+      conversationId: "c-code",
+      action: "request_access_code",
+      subject: "door code",
+      title: "t",
+      rationale: "r",
+      facts: [],
+    });
+    assert.equal(decideApproval(code.id, "approved")!.action?.executor, "agent");
+    const email = createApproval({
+      conversationId: "c-email",
+      action: "dispatch_vendor",
+      subject: "Plumber",
+      title: "t",
+      rationale: "r",
+      channel: "email",
+      facts: [],
+    });
+    assert.equal(decideApproval(email.id, "approved")!.action?.executor, "agent");
+  });
+});

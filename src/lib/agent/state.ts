@@ -686,9 +686,15 @@ export function decideApproval(
   }
 
   const subject = approval.subject.toLowerCase();
-  // A call is work for a person; everything else the agent carries out.
+  // A call is work for a person, and so is anything the agent has no way to
+  // carry out: it cannot change a booking, pay a refund or move a guest —
+  // there is no write access to any of those. Given to the agent, an
+  // approved late check-out sat "in progress" forever, the guest was told it
+  // would be confirmed and never was, and the case could not close.
   const executor: ActionExecutor =
-    approval.channel === "phone" ? "human" : "agent";
+    approval.channel === "phone" || !AGENT_CARRIES_OUT.has(approval.action)
+      ? "human"
+      : "agent";
   const labels = labelFor(approval.action, subject, executor);
   const action: StoredAction = {
     id: randomUUID(),
@@ -722,6 +728,13 @@ export function decideApproval(
   touch(approval.conversationId);
   return { approval, action };
 }
+
+/**
+ * Approved actions the agent can finish itself: an access code it sends once
+ * a person has said yes, and an email to a vendor. Everything else needs a
+ * person, see `decideApproval`.
+ */
+const AGENT_CARRIES_OUT = new Set(["request_access_code", "dispatch_vendor"]);
 
 /** What the guest is told. Describes, never instructs, and promises nothing. */
 function guestLineFor(action: string, subject: string): string {
@@ -770,6 +783,20 @@ function labelFor(
           done: `Sent the ${subject}`,
           guest,
         };
+      case "change_booking":
+        return {
+          running: `Arrange the ${subject}`,
+          done: `Arranged the ${subject}`,
+          guest,
+        };
+      case "offer_compensation":
+        return {
+          running: `Pay the ${subject}`,
+          done: `Paid the ${subject}`,
+          guest,
+        };
+      case "offer_move":
+        return { running: "Arrange the move", done: "Arranged the move", guest };
       default:
         return {
           running: `Handle the ${subject}`,

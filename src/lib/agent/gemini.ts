@@ -217,6 +217,30 @@ export async function callModel(
     caseRecord?: string;
   } = {},
 ): Promise<GenerateContentResponse> {
+  // One retry for a call that timed out or hit a passing server error: under
+  // load a single call can run past the limit, and the guest then got the
+  // "agent not available" fallback for what was only a slow answer. Not for
+  // anything else — a 402 for spent credit will not mend in a second.
+  try {
+    return await generate(contents, withTools, caseRecord);
+  } catch (error) {
+    if (!retryable(error)) throw error;
+    console.warn("[agent] model call failed once, retrying:", String(error).slice(0, 120));
+    return generate(contents, withTools, caseRecord);
+  }
+}
+
+function retryable(error: unknown): boolean {
+  if (error instanceof Error && error.name === "AbortError") return true;
+  const status = (error as { status?: number } | null)?.status;
+  return status === 429 || status === 500 || status === 503;
+}
+
+function generate(
+  contents: Content[],
+  withTools: boolean,
+  caseRecord: string | undefined,
+): Promise<GenerateContentResponse> {
   return getClient().models.generateContent({
     model: geminiModel(),
     contents,
