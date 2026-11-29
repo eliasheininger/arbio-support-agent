@@ -78,6 +78,7 @@ function toState(row: Row): AgentState {
     events: rest.events ?? [],
     progress: rest.progress ?? {},
     steps: rest.steps ?? [],
+    phases: rest.phases ?? [],
     needsAttention: rest.needsAttention ?? false,
     attentionReason: rest.attentionReason,
     closeSuggestion: rest.closeSuggestion,

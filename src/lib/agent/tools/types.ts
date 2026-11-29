@@ -17,6 +17,15 @@
 
 export type ToolGate = "auto" | "approval";
 
+/**
+ * The tool the agent names the case's current stage with.
+ *
+ * Here rather than in the registry because the dashboard needs the name too
+ * (it hides these calls under the stage they created), and this file imports
+ * nothing, so the browser can have it.
+ */
+export const PROGRESS_TOOL = "update_progress";
+
 /** What the agent knows about the conversation it is answering. */
 export interface ToolContext {
   conversationId: string;

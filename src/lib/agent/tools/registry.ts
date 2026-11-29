@@ -31,14 +31,17 @@ import {
 
 import { loadPlaybook, PLAYBOOKS, playbookIds } from "../playbooks";
 import {
+  advancePhase,
   closeCase,
   getMode,
+  PHASE_TITLE_MAX,
   recordHandover,
   suggestClose,
 } from "../state";
 import {
   asNumber,
   asString,
+  PROGRESS_TOOL,
   type ToolContext,
   type ToolDefinition,
   type ToolDisplay,
@@ -879,6 +882,56 @@ const closeTheCase: ToolDefinition = {
   },
 };
 
+/**
+ * The case's current stage, named by the agent for the dashboard.
+ *
+ * Part of the agent's own turn rather than a second model call: the agent
+ * already knows what it just did, and it runs on every message anyway. The
+ * cost of that choice is that the agent can forget to call it — the stage
+ * then stays where it was, which is the right answer most turns.
+ */
+const updateProgress: ToolDefinition = {
+  name: PROGRESS_TOOL,
+  description: `Name the stage this case is at, in a few words, for the Arbio team's dashboard: "Investigating the leak", "Arranging a plumber", "Waiting for the repair", "Confirming the fix with the guest". Call it on your first turn once you know what the case is about, and again only when the case moves on — the stage before is checked off automatically. Send it together with your other tool calls or with your reply, never as a step on its own. Do not use it to close: when the guest confirms the problem is fixed, call close_case, which adds the final step itself. If the case was closed and the guest now brings up something new, naming its first stage starts a fresh progress list and reopens the case — so do not call it just to answer a thank-you after closing.`,
+  gate: "auto",
+  parameters: {
+    type: "object",
+    properties: {
+      stage: {
+        type: "string",
+        description: `What is happening on the case now, present tense, under ${PHASE_TITLE_MAX} characters. Your own summary, not the guest's words.`,
+      },
+    },
+    required: ["stage"],
+  },
+  describe(args, outcome) {
+    const out = outputRecord(outcome);
+    const stage = asString(args.stage) || undefined;
+    if (out && typeof out.error === "string") {
+      return {
+        runningTitle: "Updating progress",
+        doneTitle: "Could not update progress",
+        description: out.error,
+      };
+    }
+    return {
+      runningTitle: "Updating progress",
+      doneTitle:
+        out?.changed === false ? "Kept the current stage" : "Moved to a new stage",
+      description: stage,
+    };
+  },
+  execute(args, context) {
+    const update = advancePhase(context.conversationId, asString(args.stage));
+    if (!update.ok) return result({ error: update.reason });
+    return result({
+      stage: update.current.title,
+      changed: update.changed,
+      checkedOff: update.previous?.title,
+    });
+  },
+};
+
 /* -------------------------------------------------------------------------- */
 /* Acting — gated. These never run; they ask.                                 */
 /* -------------------------------------------------------------------------- */
@@ -1298,6 +1351,7 @@ export const TOOLS: ToolDefinition[] = [
   raiseJob,
   escalate,
   closeTheCase,
+  updateProgress,
   dispatchVendor,
   offerCompensation,
   requestAccessCode,

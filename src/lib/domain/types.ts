@@ -158,6 +158,25 @@ export interface AgentStep {
   completedAt?: string;
 }
 
+export type CasePhaseStatus = "open" | "done";
+
+/**
+ * One stage of the case — "Investigating the leak", "Arranging a plumber" —
+ * with the tool calls the agent made while it was the current stage.
+ *
+ * The agent names stages as it works; "Closed" and "Reopened" are added by
+ * the system, which is what `kind` marks.
+ */
+export interface CasePhase {
+  id: string;
+  title: string;
+  status: CasePhaseStatus;
+  kind?: "closed" | "reopened";
+  startedAt: string;
+  completedAt?: string;
+  steps: AgentStep[];
+}
+
 /**
  * Who answers the guest.
  *
@@ -231,6 +250,11 @@ export interface Conversation {
   activeActions: ActiveAction[];
   /** Tool calls the agent has made (or is making) on this case. */
   steps: AgentStep[];
+  /**
+   * The case's stages, each holding its own tool calls. Empty for a case the
+   * agent never named a stage on — that one shows `steps` as a plain list.
+   */
+  phases: CasePhase[];
 }
 
 /** Section headings in the left-hand navigation, in display order. */
