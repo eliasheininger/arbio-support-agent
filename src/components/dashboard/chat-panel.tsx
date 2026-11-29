@@ -1,9 +1,16 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 
+import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { ApprovalCard } from "@/components/dashboard/approval-card";
 import { CloseCard } from "@/components/dashboard/close-card";
 import { Composer } from "@/components/dashboard/composer";
@@ -23,6 +30,8 @@ interface ChatPanelProps {
   onDismissClose: () => void;
   /** "I've got it" on the handover card. */
   onAcknowledgeHandover: () => void;
+  /** Delete this conversation. */
+  onDeleteChat?: () => void;
   /** Sits before the title — the conversation-list toggle. */
   headerStart?: ReactNode;
   /** Sits at the far end of the header — the context-panel toggle. */
@@ -104,6 +113,7 @@ export function ChatPanel({
   onHandBack,
   onDismissClose,
   onAcknowledgeHandover,
+  onDeleteChat,
   headerStart,
   headerEnd,
 }: ChatPanelProps) {
@@ -199,8 +209,28 @@ export function ChatPanel({
           <h1 className="truncate text-sm leading-6 font-medium">
             {conversation.title}
           </h1>
-          {headerEnd && (
-            <div className="ml-auto flex items-center">{headerEnd}</div>
+          {(onDeleteChat || headerEnd) && (
+            <div className="ml-auto flex items-center gap-1">
+              {onDeleteChat && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={onDeleteChat}
+                        aria-label="Delete chat"
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>Delete chat</TooltipContent>
+                </Tooltip>
+              )}
+              {headerEnd}
+            </div>
           )}
         </header>
       </div>

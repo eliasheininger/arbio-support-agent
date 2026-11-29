@@ -53,7 +53,10 @@ async function supersededBy(
   conversationId: string,
 ): Promise<boolean> {
   const current = await getConversation(conversationId);
-  const lastInbound = current?.messages.findLast(
+  // If an operator deleted the chat while this turn was in flight, do not
+  // send a reply that would resurrect it.
+  if (!current) return true;
+  const lastInbound = current.messages.findLast(
     (m) => m.direction === "inbound" && !isReaction(m),
   );
   return lastInbound !== undefined && lastInbound.id !== message.id;

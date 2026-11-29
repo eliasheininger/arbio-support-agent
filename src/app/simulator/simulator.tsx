@@ -25,6 +25,7 @@ import {
   RotateCcw,
   Send,
   Square,
+  Trash2,
   TriangleExclamationPoint,
 } from "lucide-react";
 
@@ -305,6 +306,35 @@ export function Simulator({
     setLastPayload(null);
   }
 
+  async function deleteConversation(id: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/conversations/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+        setError(
+          typeof payload.error === "string"
+            ? payload.error
+            : `${response.status}`,
+        );
+        return;
+      }
+      setLastPayload(null);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+      await refresh();
+    }
+  }
+
   const messages = conversation?.messages ?? [];
 
   // Keep the phone pinned to the newest message, the way a chat app does.
@@ -564,9 +594,24 @@ export function Simulator({
                     : "no conversation yet — send a message to open one"}
                 </span>
               </div>
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {messages.length} message{messages.length === 1 ? "" : "s"}
-              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {messages.length} message{messages.length === 1 ? "" : "s"}
+                </span>
+                {conversation ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => void deleteConversation(conversation.id)}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 aria-hidden />
+                    Delete chat
+                  </Button>
+                ) : null}
+              </div>
             </div>
 
             <div className="max-h-[22rem] divide-y overflow-y-auto">

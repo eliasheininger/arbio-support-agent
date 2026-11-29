@@ -12,7 +12,7 @@
 import convertHeic from "heic-convert";
 
 import { getConversation, setStoredFile } from "@/lib/conversations/store";
-import type { Message, StoredFile } from "@/lib/conversations/types";
+import type { Conversation, Message, StoredFile } from "@/lib/conversations/types";
 import { fetchMedia } from "@/lib/whatsapp";
 
 export const CHAT_IMAGES_BUCKET = "chat-images";
@@ -313,4 +313,46 @@ export async function loadPhoto(
     throw new Error(`Supabase Storage ${response.status}: ${(await response.text()).slice(0, 300)}`);
   }
   return { body: response.body, contentType };
+}
+
+/**
+ * Best-effort removal of every photo stored for a conversation.
+ *
+ * Called when a chat is deleted so orphaned images do not linger in the
+ * bucket. Never throws: storage may be unconfigured or a file already gone.
+ */
+export async function deleteConversationPhotos(
+  conversation: Conversation,
+): Promise<void> {
+  const config = storageConfig();
+  if (!config) return;
+
+  const saved = conversation.messages.flatMap((message) => {
+    const stored = message.media?.stored;
+    return stored?.state === "saved" ? [stored] : [];
+  });
+  if (saved.length === 0) return;
+
+  await Promise.allSettled(
+    saved.map(async (stored) => {
+      try {
+        const response = await fetch(
+          objectUrl(config, stored.bucket, stored.path),
+          {
+            method: "DELETE",
+            headers: authHeaders(config),
+            cache: "no-store",
+            signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+          },
+        );
+        if (!response.ok && response.status !== 404) {
+          console.warn(
+            `[storage] could not delete photo ${stored.path}: Supabase Storage ${response.status}`,
+          );
+        }
+      } catch (cause) {
+        console.warn(`[storage] could not delete photo ${stored.path}:`, cause);
+      }
+    }),
+  );
 }

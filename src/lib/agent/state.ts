@@ -17,7 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import { loadAllCaseState, saveCaseState } from "./state-store";
+import { deleteCaseState, loadAllCaseState, saveCaseState } from "./state-store";
 
 export type ApprovalStatus = "pending" | "approved" | "declined" | "withdrawn";
 
@@ -1128,6 +1128,13 @@ export function clearConversationTitle(conversationId: string): void {
   touch(conversationId);
 }
 
+export async function deleteAgentState(conversationId: string): Promise<void> {
+  dirty.delete(conversationId);
+  store().byConversation.delete(conversationId);
+  await deleteCaseState(conversationId);
+}
+
 export function clearAgentState(): void {
+  dirty.clear();
   store().byConversation.clear();
 }

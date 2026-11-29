@@ -189,6 +189,41 @@ export const memoryStore: ConversationStore = {
     message.media = { ...message.media, stored };
   },
 
+  async deleteConversation(id) {
+    const store = state();
+    const conversation = store.conversations.get(id);
+    if (!conversation) return false;
+
+    store.conversations.delete(id);
+
+    for (const message of conversation.messages) {
+      if (message.providerMessageId) {
+        store.byProviderId.delete(message.providerMessageId);
+        store.seenProviderIds.delete(message.providerMessageId);
+      }
+    }
+
+    if (store.currentByWaId.get(conversation.waId) === id) {
+      let replacement: Conversation | undefined;
+      for (const candidate of store.conversations.values()) {
+        if (candidate.waId !== conversation.waId) continue;
+        if (
+          !replacement ||
+          candidate.lastMessageAt.localeCompare(replacement.lastMessageAt) > 0
+        ) {
+          replacement = candidate;
+        }
+      }
+      if (replacement) {
+        store.currentByWaId.set(conversation.waId, replacement.id);
+      } else {
+        store.currentByWaId.delete(conversation.waId);
+      }
+    }
+
+    return true;
+  },
+
   async reset() {
     const scope = globalThis as GlobalWithStore;
     delete scope[GLOBAL_KEY];
