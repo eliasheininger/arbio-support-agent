@@ -213,13 +213,16 @@ function WorkspaceNotice({ children }: { children: ReactNode }) {
  * nothing to draw. The two empty cases are kept apart deliberately — saying
  * "no conversations" while the first request is still in flight would be a
  * lie, and an empty inbox is not a slow one.
+ *
+ * `skeleton` is the prerendered shell for the first of those, passed in from
+ * the page so it stays a server component. It is what the static HTML
+ * contains, so it is also the first thing painted, before this component has
+ * hydrated or asked the gateway anything.
  */
-export function Workspace() {
+export function Workspace({ skeleton }: { skeleton: ReactNode }) {
   const live = useLiveConversations();
 
-  if (live === null) {
-    return <WorkspaceNotice>Loading conversations…</WorkspaceNotice>;
-  }
+  if (live === null) return <>{skeleton}</>;
 
   if (live.conversations.length === 0) {
     // Mirrors `isSimulatorEnabled()` rather than calling it: that reads
