@@ -439,6 +439,52 @@ export function getJobsForUnit(unitId: string, limit = 10): JobView[] {
     .map(toJobView);
 }
 
+/**
+ * Whether HOW_WE_WORK.md §2 lets this guest in early without asking anyone.
+ *
+ * All of it has to hold: they arrive today, the guest before them leaves
+ * today, that departure cleaning is closed, nothing else is still being
+ * cleaned, and no repair is planned today. A finished cleaning on its own says
+ * nothing about a guest who arrives next week.
+ */
+export function earlyCheckInReady(
+  reservationId: string | undefined,
+): { ready: true; finishedAt?: string | null } | { ready: false } {
+  const reservation = reservations().find((r) => r.resourceId === reservationId);
+  const today = snapshotNow().toISOString().slice(0, 10);
+  if (
+    !reservation ||
+    reservation.arrivalDate !== today ||
+    reservation.lifecycleState === "cancelled"
+  ) {
+    return { ready: false };
+  }
+
+  const finished = (job: Job) =>
+    job.status?.toLowerCase() === "finished" || Boolean(job.finishedAt);
+  const todays = jobs().filter(
+    (job) =>
+      job.unitResourceId === reservation.unitResourceId &&
+      job.scheduledDate === today,
+  );
+  const cleanings = todays.filter((job) => job.department === "housekeeping");
+  const departure = cleanings.find((job) =>
+    reservations().some(
+      (r) =>
+        r.resourceId === job.reservationResourceId &&
+        r.resourceId !== reservation.resourceId &&
+        r.departureDate === today,
+    ),
+  );
+  const repairPlanned = todays.some(
+    (job) => job.department === "maintenance" && !finished(job),
+  );
+
+  return departure && cleanings.every(finished) && !repairPlanned
+    ? { ready: true, finishedAt: departure.finishedAt }
+    : { ready: false };
+}
+
 export interface LockView {
   lockId: string;
   name?: string;
