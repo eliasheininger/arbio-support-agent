@@ -200,6 +200,8 @@ export interface StoredToolStep {
 }
 
 export interface AgentState {
+  /** Short case title for the sidebar, set once the issue is clear. */
+  title?: string;
   approvals: StoredApproval[];
   actions: StoredAction[];
   /** Internal maintenance/housekeeping jobs logged via `raise_job`. */
@@ -1105,6 +1107,24 @@ export function markCaseLearned(
   const state = stateFor(conversationId);
   state.learnedAt = through.at;
   if (through.messageId) state.learnedThroughMessageId = through.messageId;
+  touch(conversationId);
+}
+
+/** Set the sidebar title once the conversation has enough context. */
+export function setConversationTitle(
+  conversationId: string,
+  title: string,
+): void {
+  const state = stateFor(conversationId);
+  state.title = title;
+  touch(conversationId);
+}
+
+/** Clear the sidebar title so it can be regenerated on a fresh case. */
+export function clearConversationTitle(conversationId: string): void {
+  const state = stateFor(conversationId);
+  if (state.title === undefined) return;
+  state.title = undefined;
   touch(conversationId);
 }
 

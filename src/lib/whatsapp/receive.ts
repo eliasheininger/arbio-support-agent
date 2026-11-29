@@ -7,6 +7,7 @@ import { after } from "next/server";
 
 import { handleInboundMessage } from "@/lib/agent/inbound";
 import { maybeLearnPlaybook } from "@/lib/agent/learner";
+import { maybeTitleConversation } from "@/lib/agent/titler";
 import { applyDeliveryStatus, recordInbound } from "@/lib/conversations/store";
 import type { Conversation, Message } from "@/lib/conversations/types";
 import { transcribeIfVoice } from "@/lib/speech/transcribe";
@@ -50,8 +51,10 @@ export async function receive({
           conversation,
         })),
       );
+      const touched = new Set<string>();
       const closed = new Set<string>();
       for (const { message, conversation } of readable) {
+        touched.add(conversation.id);
         try {
           const outcome = await handleInboundMessage(message, conversation);
           if (outcome.closedCase) closed.add(conversation.id);
@@ -60,6 +63,8 @@ export async function receive({
           console.error(`[whatsapp:webhook] agent turn failed for ${message.id}:`, cause);
         }
       }
+      // Title untitled threads once the reply is out, so it never delays the guest.
+      for (const id of touched) await maybeTitleConversation(id);
       // Last, so reviewing a finished case never delays another guest's answer
       // and the transcript it reads already has the goodbye in it.
       for (const id of closed) await maybeLearnPlaybook(id);

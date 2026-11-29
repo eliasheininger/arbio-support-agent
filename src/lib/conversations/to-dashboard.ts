@@ -218,7 +218,11 @@ export function toDashboardConversation(
   return {
     id: stored.id,
     waId: stored.waId,
-    title: stored.profileName ?? `+${stored.waId}`,
+    title:
+      stored.agent?.title ||
+      stored.booking?.guestName ||
+      stored.profileName ||
+      `+${stored.waId}`,
     status: closed ? "closed" : needsAttention ? "needs_attention" : "ongoing",
     unread: !closed && (needsAttention || awaitingReply),
     // Read from the agent state rather than assumed: the handover is a

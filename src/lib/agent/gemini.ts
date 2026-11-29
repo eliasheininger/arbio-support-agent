@@ -232,10 +232,13 @@ export interface StructuredCall {
   systemInstruction: string;
   messages: { role: "user" | "model"; text: string }[];
   responseSchema: Schema;
+  thinkingLevel?: ThinkingLevel;
+  maxOutputTokens?: number;
 }
 
 /**
- * One background call that answers with JSON, for the playbook learner.
+ * One background call that answers with JSON, for the playbook learner and
+ * conversation titler.
  *
  * Thinking tokens count against `maxOutputTokens`, and at medium effort they
  * alone run to about 1,500. The cap has to leave room for the answer as well,
@@ -253,8 +256,10 @@ export async function callStructuredJsonModel(
     config: {
       systemInstruction: call.systemInstruction,
       temperature: 0.2,
-      maxOutputTokens: 8192,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      maxOutputTokens: call.maxOutputTokens ?? 8192,
+      thinkingConfig: {
+        thinkingLevel: call.thinkingLevel ?? ThinkingLevel.MEDIUM,
+      },
       responseMimeType: "application/json",
       responseSchema: call.responseSchema,
       abortSignal: AbortSignal.timeout(BACKGROUND_TIMEOUT_MS),
