@@ -16,10 +16,10 @@ import { randomUUID } from "node:crypto";
 
 import type { Content, Part } from "@google/genai";
 
-import { findReservationsByPhone } from "@/lib/arbio/queries";
 import type { Conversation } from "@/lib/conversations/types";
 
 import { record, summarise } from "./activity";
+import { resolveConversationBooking } from "./booking";
 import { finishToolStep, markProgress, startToolStep } from "./state";
 import { callModel, geminiModel, openingContents } from "./gemini";
 import { describeToolCall, TOOLS_BY_NAME } from "./tools/registry";
@@ -72,10 +72,11 @@ export async function runAgentTurn(
   conversation: Conversation,
 ): Promise<AgentTurn> {
   const contents: Content[] = await openingContents(conversation);
-  // The flat is settled by the number they write from, before the model has
-  // said a word. Tools scope themselves to it, so it cannot wait for the model
-  // to think of calling find_booking.
-  const booking = findReservationsByPhone(conversation.waId)[0];
+  // The flat is settled by the number they write from (or a booking already
+  // verified in this conversation), before the model has said a word. Tools
+  // scope themselves to it, so it cannot wait for the model to think of
+  // calling find_booking.
+  const booking = resolveConversationBooking(conversation.id, conversation.waId);
   const context: ToolContext = {
     conversationId: conversation.id,
     waId: conversation.waId,

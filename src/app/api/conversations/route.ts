@@ -8,15 +8,16 @@
 
 import { connection } from "next/server";
 
+import { resolveConversationBooking } from "@/lib/agent/booking";
 import { ensureStateLoaded, getAgentState } from "@/lib/agent/state";
-import { findReservationsByPhone, getUnit } from "@/lib/arbio/queries";
+import { getUnit } from "@/lib/arbio/queries";
 import { listConversations } from "@/lib/conversations/store";
 import { serviceWindow } from "@/lib/conversations/types";
 import { isSimulatedConversation, resolveConfig } from "@/lib/whatsapp";
 
-/** The stay behind a number, flattened to what the context panel shows. */
-function bookingFor(waId: string) {
-  const match = findReservationsByPhone(waId)[0];
+/** The stay behind a conversation, flattened to what the context panel shows. */
+function bookingFor(conversationId: string, waId: string) {
+  const match = resolveConversationBooking(conversationId, waId);
   if (!match) return null;
   const unit = match.unitId ? getUnit(match.unitId) : undefined;
   return {
@@ -52,7 +53,7 @@ export async function GET(): Promise<Response> {
     // Resolved here because the dashboard runs in the browser and the
     // dataset is on disk. Without it the context panel can only say
     // "Not linked yet" about a guest whose booking we can see perfectly well.
-    booking: bookingFor(conversation.waId),
+    booking: bookingFor(conversation.id, conversation.waId),
   }));
 
   return Response.json({

@@ -45,7 +45,7 @@ import { redactDeep, redactText } from "./redact";
  * Phone numbers arrive formatted ("+49 151 1234" or "0049 151 1234");
  * WhatsApp wa_ids are bare international digits ("491511234").
  */
-function canonicalPhone(value: string | null | undefined): string {
+export function canonicalPhone(value: string | null | undefined): string {
   return (value ?? "").replace(/\D/g, "").replace(/^00/, "");
 }
 
@@ -132,6 +132,98 @@ export function findReservationsByPhone(waId: string): ReservationView[] {
         rank[a.stayStatus] - rank[b.stayStatus] ||
         (b.arrivalDate ?? "").localeCompare(a.arrivalDate ?? ""),
     );
+}
+
+/** Normalize a booking reference: trim, strip leading #, collapse spaces, lowercase. */
+function canonicalBookingId(value: string | null | undefined): string {
+  return (value ?? "")
+    .trim()
+    .replace(/^#/, "")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
+/**
+ * Normalize a guest name for comparison: fold non-decomposing Latin letters
+ * (e.g. Polish ł, German ß), strip diacritics, lowercase, replace punctuation
+ * with spaces, and split into tokens.
+ */
+function nameTokens(value: string | null | undefined): string[] {
+  return (value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/ł/g, "l")
+    .replace(/ø/g, "o")
+    .replace(/đ/g, "d")
+    .replace(/ß/g, "ss")
+    .replace(/æ/g, "ae")
+    .replace(/œ/g, "oe")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function fullNameMatches(
+  provided: string,
+  guest: Reservation["guest"],
+): boolean {
+  const input = nameTokens(provided);
+  // Require at least first + last name so a single common first name never passes.
+  if (input.length < 2) return false;
+
+  const expectedFull =
+    guest?.fullName ??
+    [guest?.firstName, guest?.lastName].filter(Boolean).join(" ");
+  const expected = nameTokens(expectedFull);
+  if (expected.length < 2 || input.length !== expected.length) return false;
+
+  // Match "First Last" directly, or "Last, First" (reversed) for two-part names.
+  const exact = input.every((token, i) => token === expected[i]);
+  if (exact) return true;
+  if (input.length === 2) {
+    return input[0] === expected[1] && input[1] === expected[0];
+  }
+  return false;
+}
+
+/**
+ * Verify a guest writing from an unrecognized phone number using both their
+ * booking number (channel confirmation code, external ID, or Arbio resource ID)
+ * and their full name.
+ *
+ * Returns undefined on any mismatch without revealing which field failed.
+ */
+export function verifyReservationByBookingAndName(
+  bookingId: string,
+  fullName: string,
+): ReservationView | undefined {
+  const wantedId = canonicalBookingId(bookingId);
+  if (wantedId.length < 5) return undefined;
+
+  const match = reservations().find((r) => {
+    const ids = [r.resourceId, r.externalId, r.channelReservationId]
+      .map(canonicalBookingId)
+      .filter((id) => id.length >= 5);
+    if (!ids.includes(wantedId)) return false;
+    return fullNameMatches(fullName, r.guest);
+  });
+
+  return match ? toReservationView(match) : undefined;
+}
+
+/**
+ * Server-only: the canonical WhatsApp digits registered on a reservation.
+ * Used to locate a guest's prior conversation thread after they verify from
+ * another phone, without exposing their phone number to the model.
+ */
+export function getRegisteredPhoneForReservation(
+  reservationId: string,
+): string | undefined {
+  const match = reservations().find((r) => r.resourceId === reservationId);
+  const phone = canonicalPhone(match?.guest?.phone);
+  return phone.length >= 7 ? phone : undefined;
 }
 
 /* -------------------------------------------------------------------------- */

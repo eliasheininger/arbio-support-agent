@@ -74,6 +74,8 @@ function toState(row: Row): AgentState {
   const rest = (row.state ?? {}) as Partial<AgentState>;
   return {
     title: rest.title,
+    verifiedBooking: rest.verifiedBooking,
+    verificationFailures: rest.verificationFailures,
     approvals: rest.approvals ?? [],
     actions: rest.actions ?? [],
     events: rest.events ?? [],
