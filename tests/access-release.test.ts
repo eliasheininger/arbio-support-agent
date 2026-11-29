@@ -111,9 +111,10 @@ describe("an approved access request with no confirmed code", () => {
   });
 
   it("does not release anything to a number with no booking", async () => {
-    const { action, state } = await approve("999999999999", "wifi_password");
+    const { action, state, said } = await approve("999999999999", "wifi_password");
     assert.equal(action.executor, "human");
     assert.equal(state.needsAttention, true);
+    assert.doesNotMatch(said.join("\n"), /send/i, "promised to a stranger");
   });
 
   it("does not release anything for a stay that has ended", () => {
