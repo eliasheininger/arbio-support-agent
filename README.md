@@ -255,7 +255,6 @@ crashing, which is a deliberate consequence of the decisions above:
 | `GRADIUM_API_KEY` | Voice-note transcription | Voice notes are flagged for an operator |
 | `TAVILY_API_KEY` | Live `search_web` | The tool reports itself as unconfigured |
 | `WHATSAPP_*` / `VONAGE_*` | A live WhatsApp number | Mock transport plus `/simulator` |
-| `DASHBOARD_PASSWORD` | Operator auth — typed on `/login`, or sent as `Authorization: Bearer` by scripts (**required** in production) | Open in dev; fails closed in production |
 | `COMPENSATION_AUTO_LIMIT_EUR` | Auto-approved compensation below the limit | `0` — everything goes to a human |
 
 ### Scripts
@@ -284,7 +283,7 @@ crashing, which is a deliberate consequence of the decisions above:
 | Live web search | **Tavily** Search API |
 | WhatsApp transport | **Meta Cloud API**, **Vonage Messages API**, or mock + `/simulator` |
 | Database & storage | **Supabase** (Postgres 17, Storage for chat photos) |
-| Operator auth | Fail-closed session proxy (`src/proxy.ts`) — `/login` for people, Bearer for scripts |
+| Dashboard access | Public, no login — outbound WhatsApp switched off in code (`OUTBOUND_WHATSAPP_DISABLED`) |
 
 ## Project structure
 
@@ -309,7 +308,6 @@ src/
     conversations/        # Postgres + in-memory conversation store
     search/ speech/ storage/
     whatsapp/             # Swappable transports + signature verification
-  proxy.ts                # Operator auth gate (excludes signed webhooks)
 data/
   arbio/                  # Snapshot dataset (Sat 28 Nov 2026 10:00 Europe/Berlin)
   playbooks/              # 12 Arbio operational playbooks

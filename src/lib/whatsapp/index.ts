@@ -33,7 +33,18 @@ export { isSimulatedConversation, isSimulatedMessageId } from "./simulated";
  */
 let cached: { config: WhatsAppConfig; transport: WhatsAppTransport } | undefined;
 
+/**
+ * Outbound WhatsApp is switched off while the dashboard is public (there is no
+ * login): every send — agent replies, an operator's own messages, released
+ * door, key-box and Wi-Fi codes — goes to the mock transport, which records it
+ * in the transcript and calls nobody. Inbound webhooks still arrive and are
+ * verified exactly as before. Set this to false to send through Meta or Vonage
+ * again — and put a login back in front of the dashboard first.
+ */
+export const OUTBOUND_WHATSAPP_DISABLED = true;
+
 function createTransport(config: WhatsAppConfig): WhatsAppTransport {
+  if (OUTBOUND_WHATSAPP_DISABLED) return createMockTransport(config);
   if (config.vonage) return createVonageTransport(config.vonage);
   return config.mode === "cloud" ? createCloudTransport(config) : createMockTransport(config);
 }

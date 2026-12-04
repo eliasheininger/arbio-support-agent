@@ -110,5 +110,6 @@ Supabase Postgres ([`0004`](decisions/0004-supabase-postgres.md)), Gemini
 ([`0005`](decisions/0005-gemini-as-the-llm-provider.md)), Gradium voice ASR
 ([`0006`](decisions/0006-gradium-for-voice-messages.md)), Vonage Messages API
 ([`0007`](decisions/0007-vonage-as-a-second-whatsapp-provider.md)), and Tavily
-web search ([`0008`](decisions/0008-tavily-for-web-search.md)). Operator
-authentication is implemented in `src/proxy.ts` (fail-closed in production).
+web search ([`0008`](decisions/0008-tavily-for-web-search.md)). The dashboard
+has no login; outbound WhatsApp is switched off in code
+(`OUTBOUND_WHATSAPP_DISABLED`), so a public dashboard cannot message anyone.

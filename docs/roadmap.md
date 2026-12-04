@@ -13,7 +13,7 @@ Scope and status for the **Big Berlin Hack 2026** build.
 | Multimodal inputs (Gemini Vision + Gradium ASR) | ✅ done | Photos + WhatsApp Ogg/Opus/WAV voice notes |
 | Agent runtime with 20 tools & on-demand playbooks | ✅ done | 12 playbooks, allow-listed queries, `check_availability`, `search_ops_emails`, Tavily `search_web` |
 | Approvals queue, human/agent task split & handover | ✅ done | Code-enforced gating, one card per task with the operator's own first (orange = a person, blue = the agent), server-side manual mode, guarded `close_case` |
-| Operator auth & security hardening | ✅ done | `src/proxy.ts` fail-closed auth, `authorizedUnitId`, redacted secrets |
+| Security hardening | ✅ done | `authorizedUnitId`, redacted secrets; dashboard public with outbound WhatsApp off |
 | End-to-end demo scenarios (S01, S02, S03, S07, S09) | ✅ done | Runnable via `/simulator` or live WhatsApp |
 
 ## Demo target
