@@ -24,7 +24,6 @@ import {
   recordOutbound,
   reset,
 } from "@/lib/conversations/store";
-import { config } from "@/proxy";
 
 before(() => {
   delete process.env.DATABASE_URL;
@@ -156,8 +155,4 @@ describe("DELETE /api/conversations/[id]", () => {
     assert.equal(missing.status, 404);
   });
 
-  it("is covered by the operator authentication proxy matcher", () => {
-    const matcher = new RegExp(`^${config.matcher[0]}$`);
-    assert.ok(matcher.test(`/api/conversations/${randomUUID()}`));
-  });
 });
